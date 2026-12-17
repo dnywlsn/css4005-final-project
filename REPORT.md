@@ -5,7 +5,7 @@ Platform: Hackathon teams (campus-app) on AWS (AWS Academy Learner Lab), built w
 > How to read this report. Every section says what I built and points to the exact file in the repository.
 > The command outputs in the code blocks are copied from the running platform (scripts in `scripts/collect-evidence.sh`,
 > `drill-evidence.sh`, `loadtest-evidence.sh`, `failover-evidence.sh`, times are UTC on 17 December 2026).
-> Places marked **[SCREENSHOT: ...]** are console pictures that I add. Resource names start with my prefix `ci-aizhan-sagatova-4011`.
+> The pictures are screenshots of the AWS console and the app (folder `screenshots/`). Resource names start with my prefix `ci-aizhan-sagatova-4011`.
 
 ## 0. Cover
 
@@ -220,7 +220,9 @@ outbound connections. Outbound it allows answers to the app subnets, replication
 HTTPS/HTTP to the internet through the NAT. A NACL is stateless, so even a mistake in a security group
 cannot open the database to the public tier or to the internet.
 
-[SCREENSHOT: VPC resource map, route tables and security group rules from the AWS console (taken by me, see the screenshots folder)]
+VPC resource map from the AWS console (6 subnets in two zones, 4 route tables: `rt-public`, `rt-app`, `rt-db` and the default one):
+
+![VPC resource map](screenshots/vpc-resource-map.png)
 
 DB port. The database servers have no public IP (see the instance table in section 1) and `db-sg` accepts 3306 only from `node-sg`,
 so the internet has no route and no rule to reach it. From a k3s node it works (output of `scripts/collect-evidence.sh`):
@@ -240,7 +242,9 @@ so a VM comes up fully configured with no manual step:
 - k3s nodes: `terraform/modules/cluster/main.tf` + `templates/node.sh.tftpl` (3 templates: server, agent-a, agent-b)
 - DB servers: `terraform/modules/database/main.tf` + `templates/db.sh.tftpl` (2 templates: primary, replica)
 
-[SCREENSHOT: launch templates in the EC2 console, IMDSv2 required, no key pair]
+EC2 console: the five running servers (status checks 3/3). The five terminated ones are the servers that Terraform replaced during my rebuild tests.
+
+![EC2 instances](screenshots/ec2-instances.png)
 
 **Hardening.**
 - Services run as non-root: the app container uses user 10001 (`Dockerfile`, `securityContext` in
@@ -385,7 +389,13 @@ $ curl -sk https://ci-aizhan-sagatova-4011-alb-....us-east-1.elb.amazonaws.com/r
 $ curl -skI http://<alb>/          ->  HTTP/1.1 301 Moved Permanently   (HTTP redirects to HTTPS)
 target health: all 3 nodes healthy
 ```
-[SCREENSHOT: the app in the browser over HTTPS, ALB listeners in the console]
+The app in the browser over HTTPS (the browser says "not secure" because of the self-signed certificate, ADR-004). The page shows my student ID and the pod that answered:
+
+![App over HTTPS](screenshots/app-https.png)
+
+Target group of the ALB: 3 targets, all healthy, in 2 zones:
+
+![ALB target health](screenshots/alb-target-health.png)
 
 ## 6. Storage
 
@@ -543,7 +553,6 @@ below is therefore what I **designed and wrote in the first version** (the Terra
 the real running state is described after it. I am clear about this because the rubric asks for least privilege.
 
 | Designed role | What it can do | What it cannot do |
-
 |---|---|---|
 | `...-node-role` (k3s nodes) | read SSM parameters `/prefix/app/*`, `/prefix/k3s/*` and `/prefix/db/app_rw_password`; pull images from its ECR repo; read/write objects only under `attachments/`; Session Manager; CloudWatch agent | read the admin/ro/repl DB passwords, touch `backups/`, push images, anything else |
 | `...-db-role` (DB servers) | read SSM `/prefix/db/*`; read/write only `backups/*`; put the custom metric in its own namespace; Session Manager; CloudWatch agent | pull images, read app secrets or k3s token, touch `attachments/` |
@@ -575,7 +584,7 @@ Proof that nothing secret is stored in git, images, user data or outputs:
 
 Inside a running pod (`kubectl exec`): `uid=10001(app) gid=10001(app)` and `/secrets/db_password`, `/secrets/secret_key` are files (links to the
 secret volume, owner root, group app). `terraform output` shows only names and ids (ALB DNS, bucket name, instance ids, ECR URL, SNS topic), no secrets.
-[SCREENSHOT/OUTPUT: gitleaks and `docker history` are shown in the demo and in the CI run, see section 9 and 10]
+gitleaks and `docker history` are shown in the demo (and in the CI run of the repository, see section 9 and 10).
 
 Rotation plan for `app_rw` without downtime: (1) generate a new password and write it to SSM as a new version,
 (2) `ALTER USER 'app_rw'@'10.249.10.%' IDENTIFIED BY '<new>'` (the same for 10.249.11.%) on the primary, it replicates,
@@ -600,7 +609,7 @@ connections stay valid until the pods restart. To avoid the gap completely, MySQ
 
 Real deploy log (first deploy, before the fix): `ROLLOUT FAILED -> rollback`, pods in `CrashLoopBackOff` with
 `PermissionError: [Errno 13] Permission denied: '/secrets/secret_key'`. After the fix (`fsGroup: 10001`, mode 0440): `deployment "campus-app" successfully rolled out` and `== deploy ok ==`.
-[SCREENSHOT: GitHub Actions run, ECR image list with the git SHA tag (taken by me)]
+The CI runs are in the Actions tab of the public repository. The ECR repository `ci-aizhan-sagatova-4011-app` holds the images tagged with the git SHA.
 
 ## 10. Security checks - findings table
 
@@ -681,7 +690,9 @@ ci-aizhan-sagatova-4011-replication-lag       OK
 ci-aizhan-sagatova-4011-unhealthy-targets     OK
 ```
 During the failover drill the replication was stopped on purpose, and the app returned 500 for a few seconds, but the alarms need more than one period to fire
-and the drill was shorter, so I did not catch an alarm in ALARM state. [SCREENSHOT: dashboard, alarm list; if there is time, one alarm firing and going back to OK]
+and the drill was shorter, so I did not catch an alarm in ALARM state. CloudWatch dashboard after the load test (the peak of requests at about 19:30 UTC is my load test, p95 latency stayed in milliseconds, CPU stayed under the 60% alarm line):
+
+![CloudWatch dashboard](screenshots/cloudwatch-dashboard.png)
 
 ## 13. High availability, Well-Architected and cost
 
@@ -717,7 +728,11 @@ remember them, us-east-1 is a bit cheaper than Frankfurt; I did not make a Prici
 
 So a full month 24/7 is far above my cap of **$40**. That is why the platform is built to be created and destroyed with one
 command, and I only run it for the test and demo time: about $5.5 per day, so a 4 day window is about $22.
-Actual spend: shown by the Learner Lab as "Used $X of $50" [SCREENSHOT of the Learner Lab page at the end of the work]. The variant budget is $40; the lab limit is $50, and I stay under both by destroying the platform after grading.
+Actual spend: the Learner Lab shows "Used $0 of $50" at 01:04 on 18 December, after about 3 hours of running 5 servers, a NAT Gateway and an ALB. That number is not real yet: the AWS billing data comes with a delay (up to a day), so I could not read the final cost. My own estimate is about $6 per day (table above), so about $9 for the whole work, far below $50.
+
+![Learner Lab budget](screenshots/learner-lab-budget.png)
+
+My variant budget is $40 and the Learner Lab limit is $50. I stay under both, and I destroy the platform after grading.
 
 At least 3 cost optimizations applied or planned:
 1. one NAT Gateway for two zones plus a free S3 gateway endpoint (saves about $38 per month and the S3 data processing);
@@ -727,7 +742,7 @@ At least 3 cost optimizations applied or planned:
 
 Teardown: after grading I run `terraform destroy` in CloudShell. The S3 bucket is created outside of the state (it is read as a data source, section 1.1),
 so I delete it by hand (empty it first), and I empty the ECR repository if needed. No snapshots exist (no DLM).
-[SCREENSHOT: EC2, EBS, NAT, ALB after the destroy, if I run it before submitting]
+(I will add screenshots after the destroy if I run it before submitting.)
 
 ## 14. Reflection
 
