@@ -1,0 +1,11 @@
+# gitleaks settings for CI.
+# The only allowed value is the public example password used in the tests, the report and the
+# evidence script (it is not a real secret, the real passwords are only in SSM Parameter Store).
+title = "campus-app gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "public example password used in tests and evidence output"
+regexes = ['''Abcdefghijk12345''']
