@@ -1,0 +1,5 @@
+# Trivy ignore list (read from the repo root by CI).
+# AWS-0104: the servers have no public IP and reach the internet only through the NAT gateway
+# (apt packages, SSM, S3). The task forbids 0.0.0.0/0 for INBOUND traffic, not for outbound.
+# Inbound is closed. Explained in REPORT.md, section 10.
+AWS-0104
