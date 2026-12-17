@@ -1,15 +1,16 @@
 #!/bin/bash
-# Restore test: restore the newest logical backup from Cloud Storage into a NEW database and count the rows.
-# Run on the DB primary (gcloud compute ssh <db-primary-name> --zone <zone> --tunnel-through-iap), then "sudo -i".
+# Restore test: restore the newest logical backup from S3 into a NEW database and count the rows.
+# Run on the DB primary (aws ssm start-session --target <db-primary-id>), then "sudo -i".
 # The time it prints must be below the RTO (30 minutes).
 set -euo pipefail
 export PATH=$PATH:/snap/bin
-BUCKET=${1:?usage: db-restore-test.sh <bucket-name>}
+BUCKET=${1:?usage: db-restore-test.sh <bucket-name> <region>}
+REGION=${2:?usage: db-restore-test.sh <bucket-name> <region>}
 
 START=$(date +%s)
-URL=$(gcloud storage ls "gs://$BUCKET/backups/" | sort | tail -1)
-echo "newest backup: $URL"
-gcloud storage cp "$URL" /tmp/restore.sql.gz
+KEY=$(aws s3 ls "s3://$BUCKET/backups/" --region "$REGION" | sort | tail -1 | awk '{print $4}')
+echo "newest backup: $KEY"
+aws s3 cp "s3://$BUCKET/backups/$KEY" /tmp/restore.sql.gz --region "$REGION"
 
 mysql -e "DROP DATABASE IF EXISTS campus_restore; CREATE DATABASE campus_restore;"
 # the dump is made with --databases campus, so we rename the database in the dump

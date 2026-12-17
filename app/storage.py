@@ -55,8 +55,7 @@ class GCSStorage:
     def __init__(self, bucket: str):
         from google.cloud import storage
 
-        self.client = storage.Client()
-        self.bucket = self.client.bucket(bucket)
+        self.bucket = storage.Client().bucket(bucket)
 
     def put(self, key: str, data: bytes, content_type: str) -> None:
         self.bucket.blob(key).upload_from_string(data, content_type=content_type)
@@ -64,28 +63,9 @@ class GCSStorage:
     def get(self, key: str) -> bytes:
         return self.bucket.blob(key).download_as_bytes()
 
-    def presigned_url(self, key: str, expires: int) -> str:
-        # the VM has no private key, so the signature is made with the IAM signBlob API
-        # (the service account needs the Service Account Token Creator role on itself)
-        import datetime
-
-        import google.auth.transport.requests
-
-        credentials = self.client._credentials
-        credentials.refresh(google.auth.transport.requests.Request())
-        return self.bucket.blob(key).generate_signed_url(
-            version="v4",
-            expiration=datetime.timedelta(seconds=expires),
-            method="GET",
-            service_account_email=credentials.service_account_email,
-            access_token=credentials.token,
-        )
-
     def check(self) -> bool:
-        # the node service account may only list the attachments/ prefix, not read bucket metadata
         try:
-            list(self.client.list_blobs(self.bucket, prefix="attachments/", max_results=1))
-            return True
+            return self.bucket.exists()
         except Exception:
             return False
 

@@ -1,19 +1,15 @@
 output "primary_ip" {
-  value = local.servers["primary"].ip
+  value = aws_instance.primary.private_ip
+}
+
+output "primary_id" {
+  value = aws_instance.primary.id
 }
 
 output "replica_ip" {
-  value = local.servers["replica"].ip
+  value = aws_instance.replica.private_ip
 }
 
-output "primary_name" {
-  value = google_compute_instance_from_template.db["primary"].name
-}
-
-output "replica_name" {
-  value = google_compute_instance_from_template.db["replica"].name
-}
-
-output "zones" {
-  value = { for k, v in local.servers : k => v.zone }
+output "replica_id" {
+  value = aws_instance.replica.id
 }

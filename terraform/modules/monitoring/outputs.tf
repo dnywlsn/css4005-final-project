@@ -1,3 +1,3 @@
-output "notification_channel" {
-  value = google_monitoring_notification_channel.email.name
+output "sns_topic_arn" {
+  value = aws_sns_topic.alerts.arn
 }

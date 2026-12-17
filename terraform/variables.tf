@@ -67,29 +67,18 @@ variable "backup_retention_days" {
 }
 
 # ---- other settings ----
-variable "project_id" {
-  description = "Google Cloud project id (created by hand, see README)"
-  type        = string
-}
-
-variable "billing_account" {
-  description = "billing account id like 01ABCD-234567-89EFGH (for the budget). Empty = no budget resource"
-  type        = string
-  default     = ""
-}
-
 variable "region" {
   type    = string
-  default = "europe-west3"
+  default = "us-east-1"
 }
 
 variable "alert_email" {
-  description = "email for budget and alert notifications"
+  description = "email for budget and alarm notifications"
   type        = string
 }
 
 variable "github_repo" {
-  description = "owner/repo of my public repository (for Workload Identity Federation)"
+  description = "owner/repo of my public repository (for GitHub OIDC)"
   type        = string
 }
 
@@ -98,14 +87,14 @@ variable "app_owner" {
   type        = string
 }
 
-variable "node_machine_type" {
+variable "node_instance_type" {
   type    = string
-  default = "e2-medium"
+  default = "t3.small"
 }
 
-variable "db_machine_type" {
+variable "db_instance_type" {
   type    = string
-  default = "e2-small"
+  default = "t3.small"
 }
 
 variable "db_disk_gb" {
@@ -113,8 +102,8 @@ variable "db_disk_gb" {
   default = 10
 }
 
-# one Cloud NAT for the whole region (see ADR-001). Set false to save money
-# while the platform is not running (the VMs then cannot reach the internet).
+# one NAT for both zones is cheaper (see ADR-001). Set false to save money
+# while the platform is not running (the nodes then cannot reach the internet).
 variable "enable_nat" {
   type    = bool
   default = true

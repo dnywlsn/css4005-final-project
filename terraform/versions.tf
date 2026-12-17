@@ -2,9 +2,9 @@ terraform {
   required_version = ">= 1.5.0"
 
   required_providers {
-    google = {
-      source  = "hashicorp/google"
-      version = "~> 6.0"
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.80"
     }
     random = {
       source  = "hashicorp/random"
@@ -18,18 +18,24 @@ terraform {
 
   # State is kept in a local file (terraform.tfstate). It is in .gitignore and
   # is never committed, because it contains the generated passwords.
-  # For a real team use a GCS backend (it has locking), example:
-  # backend "gcs" {
-  #   bucket = "my-tf-state-bucket"
-  #   prefix = "ci-aizhan-sagatova-4011"
+  # For a real team use an S3 backend with locking, example:
+  # backend "s3" {
+  #   bucket       = "my-tf-state-bucket"
+  #   key          = "ci-aizhan-sagatova-4011/terraform.tfstate"
+  #   region       = "us-east-1"
+  #   use_lockfile = true
+  #   encrypt      = true
   # }
 }
 
-provider "google" {
-  project = var.project_id
-  region  = var.region
+provider "aws" {
+  region = var.region
 
-  # needed for the budget API (it is billed to my project)
-  user_project_override = true
-  billing_project       = var.project_id
+  # every resource gets the Project tag with my prefix
+  default_tags {
+    tags = {
+      Project = var.prefix
+      Owner   = "aizhan-sagatova"
+    }
+  }
 }

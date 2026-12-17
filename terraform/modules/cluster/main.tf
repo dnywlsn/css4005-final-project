@@ -1,116 +1,110 @@
-# Variant cluster = k3s-fixed-3-nodes: 1 server + 2 agents over 2 zones.
-# Every node is created from its own instance template (start-up script joins the cluster at boot).
+# =====================================================================
+# Kubernetes: k3s-fixed-3-nodes = 1 server + 2 agents over 2 zones.
+# Every node is created from its own launch template and joins by itself
+# at boot. The join token is read from SSM Parameter Store (never in code).
+#   zone a: k3s server + agent-a      zone b: agent-b
+# =====================================================================
+data "aws_ssm_parameter" "ubuntu_ami" {
+  name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
+}
 
 locals {
-  server_ip = cidrhost(var.app_subnet_cidr, 10) # 10.249.10.10
+  server_ip = cidrhost(var.app_subnet_cidrs[0], 10)
 
   nodes = {
-    server = {
-      zone = var.zones[0]
-      ip   = local.server_ip
-      role = "server"
-    }
-    "agent-a" = {
-      zone = var.zones[0]
-      ip   = cidrhost(var.app_subnet_cidr, 11)
-      role = "agent"
-    }
-    "agent-b" = {
-      zone = var.zones[1]
-      ip   = cidrhost(var.app_subnet_cidr, 12)
-      role = "agent"
-    }
+    "server"  = { role = "server", az_index = 0, ip = local.server_ip }
+    "agent-a" = { role = "agent", az_index = 0, ip = cidrhost(var.app_subnet_cidrs[0], 11) }
+    "agent-b" = { role = "agent", az_index = 1, ip = cidrhost(var.app_subnet_cidrs[1], 10) }
   }
 }
 
-resource "google_compute_instance_template" "node" {
-  for_each     = local.nodes
-  name_prefix  = "${var.prefix}-${each.key}-"
-  machine_type = var.machine_type
-  tags         = ["k3s-node"]
+resource "aws_launch_template" "node" {
+  for_each = local.nodes
 
-  disk {
-    source_image = "ubuntu-os-cloud/ubuntu-2404-lts-amd64"
-    disk_type    = "pd-balanced"
-    disk_size_gb = 30
-    boot         = true
-    auto_delete  = true
+  name          = "${var.prefix}-${each.key}-lt"
+  image_id      = data.aws_ssm_parameter.ubuntu_ami.value
+  instance_type = var.instance_type
+
+  iam_instance_profile {
+    name = var.instance_profile
   }
 
-  network_interface {
-    subnetwork = var.subnet_id
-    # no access_config block = no external IP
+  vpc_security_group_ids = [var.node_sg_id]
+
+  # IMDSv2 only. hop limit 2 so that pods could use it too (the app does not need keys,
+  # it gets the bucket access from the node role)
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 2
   }
 
-  service_account {
-    email  = var.service_account_email
-    scopes = ["cloud-platform"]
+  block_device_mappings {
+    device_name = "/dev/sda1"
+    ebs {
+      volume_size           = 20
+      volume_type           = "gp3"
+      encrypted             = true
+      delete_on_termination = true
+    }
   }
 
-  shielded_instance_config {
-    enable_secure_boot          = true
-    enable_vtpm                 = true
-    enable_integrity_monitoring = true
-  }
-
-  metadata = {
-    enable-oslogin         = "TRUE"
-    block-project-ssh-keys = "TRUE"
-  }
-
-  # no secrets in here, the join token is read from Secret Manager at boot
-  metadata_startup_script = templatefile("${path.module}/templates/node.sh.tftpl", {
-    project_id              = var.project_id
-    region                  = var.region
+  user_data = base64encode(templatefile("${path.module}/templates/node.sh.tftpl", {
     prefix                  = var.prefix
+    region                  = var.region
     role                    = each.value.role
-    zone                    = each.value.zone
+    az                      = var.azs[each.value.az_index]
     server_ip               = local.server_ip
     k3s_version             = var.k3s_version
-    registry_host           = var.registry_host
-    registry_path           = var.registry_path
-    repo_url                = "https://github.com/${var.github_repo}.git"
+    ecr_registry            = var.ecr_registry
+    ecr_repo_url            = var.ecr_repo_url
     bucket                  = var.bucket_name
     db_host                 = var.db_host
+    repo_url                = "https://github.com/${var.github_repo}.git"
     app_name                = var.app_name
     app_owner               = var.app_owner
     hpa_cpu_target          = var.hpa_cpu_target
     password_min_length     = var.password_min_length
     password_require_symbol = var.password_require_symbol
     traffic_pattern         = var.traffic_pattern
-  })
+  }))
 
-  lifecycle {
-    create_before_destroy = true
+  tag_specifications {
+    resource_type = "instance"
+    tags          = { Name = "${var.prefix}-${each.key}", Role = each.value.role == "server" ? "k3s-server" : "k3s-agent" }
+  }
+
+  tag_specifications {
+    resource_type = "volume"
+    tags          = { Name = "${var.prefix}-${each.key}-root" }
   }
 }
 
-resource "google_compute_instance_from_template" "node" {
-  for_each                  = local.nodes
-  name                      = "${var.prefix}-${each.key}"
-  zone                      = each.value.zone
-  source_instance_template  = google_compute_instance_template.node[each.key].self_link_unique
-  allow_stopping_for_update = true
+resource "aws_instance" "node" {
+  for_each = local.nodes
 
-  network_interface {
-    subnetwork = var.subnet_id
-    network_ip = each.value.ip
+  subnet_id                   = var.app_subnet_ids[each.value.az_index]
+  private_ip                  = each.value.ip
+  associate_public_ip_address = false
+
+  ebs_optimized = true
+
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 2
   }
-}
 
-# ---------- CI deploy path: IAP tunnel + OS Login, only to the server node ----------
-resource "google_iap_tunnel_instance_iam_member" "ci_tunnel" {
-  project  = var.project_id
-  zone     = local.nodes["server"].zone
-  instance = google_compute_instance_from_template.node["server"].name
-  role     = "roles/iap.tunnelResourceAccessor"
-  member   = "serviceAccount:${var.ci_service_account}"
-}
+  root_block_device {
+    encrypted   = true
+    volume_type = "gp3"
+    volume_size = 20
+  }
 
-resource "google_compute_instance_iam_member" "ci_os_login" {
-  project       = var.project_id
-  zone          = local.nodes["server"].zone
-  instance_name = google_compute_instance_from_template.node["server"].name
-  role          = "roles/compute.osAdminLogin"
-  member        = "serviceAccount:${var.ci_service_account}"
+  launch_template {
+    id      = aws_launch_template.node[each.key].id
+    version = aws_launch_template.node[each.key].latest_version
+  }
+
+  tags = { Name = "${var.prefix}-${each.key}", Role = each.value.role == "server" ? "k3s-server" : "k3s-agent" }
 }

@@ -2,17 +2,8 @@ variable "prefix" {
   type = string
 }
 
-variable "project_id" {
+variable "region" {
   type = string
-}
-
-variable "project_number" {
-  type = string
-}
-
-variable "billing_account" {
-  type    = string
-  default = ""
 }
 
 variable "alert_email" {
@@ -31,10 +22,23 @@ variable "monthly_budget_usd" {
   type = number
 }
 
-variable "url_map_name" {
+variable "alb_arn_suffix" {
   type = string
 }
 
-variable "backend_service" {
+variable "tg_arn_suffix" {
+  type = string
+}
+
+variable "nodes" {
+  description = "map name -> instance id of the k3s nodes"
+  type        = map(string)
+}
+
+variable "db_primary_id" {
+  type = string
+}
+
+variable "db_replica_id" {
   type = string
 }

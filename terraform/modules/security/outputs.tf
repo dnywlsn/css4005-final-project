@@ -1,15 +1,7 @@
-output "node_sa_email" {
-  value = google_service_account.node.email
+output "node_instance_profile" {
+  value = data.aws_iam_instance_profile.lab.name
 }
 
-output "db_sa_email" {
-  value = google_service_account.db.email
-}
-
-output "ci_sa_email" {
-  value = google_service_account.ci.email
-}
-
-output "wif_provider" {
-  value = google_iam_workload_identity_pool_provider.github.name
+output "db_instance_profile" {
+  value = data.aws_iam_instance_profile.lab.name
 }

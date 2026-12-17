@@ -24,7 +24,7 @@ spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
       imagePullSecrets:
-        - name: registry-pull
+        - name: ecr-pull
       # pods are spread over both zones (and over different nodes)
       topologySpreadConstraints:
         - maxSkew: 1

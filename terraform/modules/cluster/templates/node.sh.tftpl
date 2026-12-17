@@ -1,61 +1,56 @@
 #!/bin/bash
-# Start-up script of a k3s node (GCE metadata startup-script).
-# ROLE=server or ROLE=agent. No secrets here: the join token comes from Secret Manager.
+# Start-up script of a k3s node (user data, runs once on the first boot).
+# ROLE=server or ROLE=agent. No secrets here: the join token comes from SSM.
 set -eu
-
-# GCE runs a start-up script on every boot, this one must run only once
-[ -f /var/lib/campus-startup-done ] && exit 0
 exec >> /var/log/user-data.log 2>&1
 chmod 600 /var/log/user-data.log
 
 export DEBIAN_FRONTEND=noninteractive
 export PATH=$PATH:/snap/bin
-PROJECT=${project_id}
 REGION=${region}
 PREFIX=${prefix}
 ROLE=${role}
-ZONE=${zone}
+AZ=${az}
 SERVER_IP=${server_ip}
 
-echo "== start: k3s $ROLE in $ZONE =="
+echo "== start: k3s $ROLE in $AZ =="
 
 # ---------- 1. packages and automatic security updates ----------
 apt-get update -y
 apt-get install -y unattended-upgrades curl jq git gettext-base unzip
 systemctl enable --now unattended-upgrades
-command -v gcloud >/dev/null 2>&1 || snap install google-cloud-cli --classic
+snap install aws-cli --classic
 
 # wait for the NAT and the secret
 for i in $(seq 1 40); do
-  gcloud secrets versions access latest --secret="$PREFIX-k3s-token" --project=$PROJECT >/dev/null 2>&1 && break
+  aws ssm get-parameter --region $REGION --name "/$PREFIX/k3s/token" --with-decryption --query Parameter.Value --output text >/dev/null 2>&1 && break
   echo "waiting for network/secrets ($i)"; sleep 15
 done
-K3S_TOKEN=$(gcloud secrets versions access latest --secret="$PREFIX-k3s-token" --project=$PROJECT)
+K3S_TOKEN=$(aws ssm get-parameter --region $REGION --name "/$PREFIX/k3s/token" --with-decryption --query Parameter.Value --output text)
 export K3S_TOKEN
 export INSTALL_K3S_VERSION="${k3s_version}"
 
 # ---------- 2. k3s ----------
 # the zone label is set by hand, because there is no cloud controller in k3s
 if [ "$ROLE" = "server" ]; then
-  curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="server --tls-san $SERVER_IP --node-label topology.kubernetes.io/zone=$ZONE --write-kubeconfig-mode 600" sh -
+  curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="server --tls-san $SERVER_IP --node-label topology.kubernetes.io/zone=$AZ --write-kubeconfig-mode 600" sh -
 else
   # wait for the server (it answers on /ping)
   for i in $(seq 1 60); do
     curl -sk https://$SERVER_IP:6443/ping | grep -q pong && break
     echo "waiting for the k3s server ($i)"; sleep 10
   done
-  curl -sfL https://get.k3s.io | K3S_URL=https://$SERVER_IP:6443 INSTALL_K3S_EXEC="agent --node-label topology.kubernetes.io/zone=$ZONE" sh -
+  curl -sfL https://get.k3s.io | K3S_URL=https://$SERVER_IP:6443 INSTALL_K3S_EXEC="agent --node-label topology.kubernetes.io/zone=$AZ" sh -
 fi
 
-# ---------- 3. server only: deploy settings, registry login refresh ----------
+# ---------- 3. server only: deploy settings, ECR login refresh ----------
 if [ "$ROLE" = "server" ]; then
   # normal (not secret) settings for scripts/deploy.sh
   cat > /etc/campus-deploy.env <<ENV
-PROJECT=$PROJECT
 REGION=$REGION
 PREFIX=$PREFIX
-REGISTRY_HOST=${registry_host}
-REGISTRY_PATH=${registry_path}
+ECR_REGISTRY=${ecr_registry}
+ECR_REPO=${ecr_repo_url}
 REPO_URL=${repo_url}
 BUCKET=${bucket}
 DB_HOST=${db_host}
@@ -68,47 +63,52 @@ TRAFFIC_PATTERN=${traffic_pattern}
 ENV
   chmod 600 /etc/campus-deploy.env
 
-  # the access token of the service account lives 1 hour, so the pull secret is renewed every 30 minutes
-  cat > /usr/local/bin/refresh-registry-secret.sh <<'REFRESH'
+  # the ECR password lives 12 hours, so it is renewed every 6 hours
+  cat > /usr/local/bin/refresh-ecr-secret.sh <<'REFRESH'
 #!/bin/bash
 set -eu
 export PATH=$PATH:/snap/bin:/usr/local/bin
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 . /etc/campus-deploy.env
-TOKEN=$(curl -s -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token | jq -r .access_token)
+PW=$(aws ecr get-login-password --region $REGION)
 kubectl get ns campus >/dev/null 2>&1 || kubectl create ns campus
-kubectl -n campus create secret docker-registry registry-pull \
-  --docker-server=$REGISTRY_HOST --docker-username=oauth2accesstoken --docker-password="$TOKEN" \
+kubectl -n campus create secret docker-registry ecr-pull \
+  --docker-server=$ECR_REGISTRY --docker-username=AWS --docker-password="$PW" \
   --dry-run=client -o yaml | kubectl apply -f -
 REFRESH
-  chmod 700 /usr/local/bin/refresh-registry-secret.sh
-  echo "*/30 * * * * root /usr/local/bin/refresh-registry-secret.sh >> /var/log/refresh-registry.log 2>&1" > /etc/cron.d/refresh-registry
-  chmod 644 /etc/cron.d/refresh-registry
+  chmod 700 /usr/local/bin/refresh-ecr-secret.sh
+  echo "0 */6 * * * root /usr/local/bin/refresh-ecr-secret.sh >> /var/log/refresh-ecr.log 2>&1" > /etc/cron.d/refresh-ecr
+  chmod 644 /etc/cron.d/refresh-ecr
 
   # the repository has the manifests and scripts/deploy.sh (public repo, so no token needed)
   git clone ${repo_url} /opt/app-repo || echo "repo not ready yet, deploy.sh will clone it"
 fi
 
-# ---------- 4. Ops Agent: pod logs, boot log, memory, disk ----------
-curl -sSo /tmp/add-ops-repo.sh https://dl.google.com/cloudagents/add-google-cloud-ops-agent-repo.sh
-bash /tmp/add-ops-repo.sh --also-install
-cat > /etc/google-cloud-ops-agent/config.yaml <<OPS
-logging:
-  receivers:
-    app:
-      type: files
-      include_paths: [/var/log/containers/campus-app*.log]
-    boot:
-      type: files
-      include_paths: [/var/log/user-data.log]
-  service:
-    pipelines:
-      app:
-        receivers: [app]
-      boot:
-        receivers: [boot]
-OPS
-systemctl restart google-cloud-ops-agent
+# ---------- 4. CloudWatch agent: pod logs, memory, disk ----------
+curl -sSL -o /tmp/cwagent.deb "https://amazoncloudwatch-agent-$REGION.s3.$REGION.amazonaws.com/ubuntu/amd64/latest/amazon-cloudwatch-agent.deb"
+dpkg -i /tmp/cwagent.deb
+cat > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json <<CW
+{
+  "agent": { "run_as_user": "root" },
+  "metrics": {
+    "append_dimensions": { "InstanceId": "\$${aws:InstanceId}" },
+    "metrics_collected": {
+      "mem":  { "measurement": ["mem_used_percent"] },
+      "disk": { "measurement": ["used_percent"], "resources": ["/"] }
+    }
+  },
+  "logs": {
+    "logs_collected": {
+      "files": {
+        "collect_list": [
+          { "file_path": "/var/log/containers/campus-app*.log", "log_group_name": "/$PREFIX/app", "log_stream_name": "{instance_id}" },
+          { "file_path": "/var/log/user-data.log", "log_group_name": "/$PREFIX/boot", "log_stream_name": "$ROLE-$AZ" }
+        ]
+      }
+    }
+  }
+}
+CW
+/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json -s
 
-touch /var/lib/campus-startup-done
 echo "== done: k3s $ROLE =="

@@ -1,19 +1,18 @@
-# Hackathon teams - production-grade cloud platform on Google Cloud (CSS4005 final project)
+# Hackathon teams - production-grade cloud platform (CSS4005 final project)
 
-Student: Sagatova Aizhan. Prefix: `ci-aizhan-sagatova-4011`. Track: GCP (own account, free trial). Region: europe-west3 (Frankfurt), zones a and b.
-The app (FastAPI, from the course template) manages hackathon teams. Around it there is a full platform built with Terraform.
+Student: Sagatova Aizhan. Prefix: `ci-aizhan-sagatova-4011`. Region: eu-central-1.
+The app (FastAPI, from the course template) manages hackathon teams. Around it there is a full AWS platform built with Terraform.
 The report is `REPORT.md`, the list of screenshots to take is `EVIDENCE_CHECKLIST.md`.
 
 ## Architecture
 ```
-Internet -> global HTTPS load balancer (80 -> 443, self-signed cert) -> k3s nodes :80 (Traefik) -> app pods (HPA 60%)
-                                                                       app tier (2 zones)          |
-                                                                                                   v  3306
-                                                         MySQL primary (zone a) --async GTID--> replica (zone b)   db tier
-Cloud Storage (files + backups), Artifact Registry (images), Secret Manager (secrets),
-Cloud Logging / Monitoring (logs, alerts, dashboard), GitHub Actions (Workload Identity Federation)
+Internet -> ALB (80 -> 443, self-signed cert) -> k3s nodes :80 (Traefik) -> app pods (HPA 60%)
+                                                  app tier (2 zones)          |
+                                                                              v  3306
+                                             MySQL primary (zone a) --async GTID--> replica (zone b)   db tier
+S3 (files + backups), ECR (images), SSM (secrets), CloudWatch (logs, alarms), GitHub Actions (OIDC)
 ```
-Three subnets (public / app / db) in one VPC over two zones, one Cloud NAT, no SSH from the internet (IAP TCP forwarding), DB is never reachable from the internet.
+Three tiers (public / app / db) in two zones, one NAT, no SSH (use SSM Session Manager), DB is never reachable from the internet.
 
 ## Layout
 - `app/`, `tests/`, `Dockerfile` - the application and its tests
@@ -23,40 +22,26 @@ Three subnets (public / app / db) in one VPC over two zones, one Cloud NAT, no S
 - `db/` - MySQL roles and the denied-action commands; `loadtest/k6.js` - load test
 - `.github/workflows/ci.yml` - the pipeline; `.checkov.yaml` - accepted IaC findings with reasons
 
-## Run locally (no cloud)
+## Run locally (no AWS)
 ```bash
 pip install -r requirements-dev.txt
 ruff check . && ruff format --check . && pytest -q
 docker compose -f compose.yaml up --build
 ```
 
-## Deploy on Google Cloud
-One-time, by hand:
-1. Sign up for the free trial (https://cloud.google.com/free), create a project `ci-aizhan-sagatova-4011-final`, link the billing account.
-2. Install the gcloud CLI and Terraform. Run `gcloud auth login` and `gcloud auth application-default login`.
-3. Edit `terraform/terraform.tfvars`: `app_owner` (your student ID) and `billing_account` (for the budget).
+## Deploy on AWS
+1. Edit `terraform/terraform.tfvars` (`github_repo`, `app_owner`).
+2. `cd terraform && terraform init && terraform apply` (about 10 to 15 minutes; servers need some more minutes to finish boot).
+3. In GitHub repo settings, Variables: `AWS_ROLE_ARN` (output `github_actions_role_arn`) and `SERVER_INSTANCE_ID` (output `server_instance_id`). Push to `main`: CI builds, scans, pushes to ECR and deploys.
+4. Open the output `alb_dns_name` with https:// (the certificate is self-signed, the browser warns).
+5. Shell on a server: `aws ssm start-session --target <instance-id>`.
 
-Then:
-```bash
-cd terraform
-terraform init
-terraform apply       # about 10 to 15 minutes; the servers need some more minutes to finish booting
-```
-4. In the GitHub repo, Settings, Secrets and variables, Variables: set
-   `GCP_PROJECT`, `GCP_WIF_PROVIDER` (output `workload_identity_provider`), `GCP_SERVICE_ACCOUNT` (output `ci_service_account`),
-   `REGISTRY_PATH` (output `registry_path`), `SERVER_NAME` (output `server_name`), `SERVER_ZONE` (output `server_zone`).
-5. Push to `main`: CI builds, scans, pushes to Artifact Registry and deploys over an IAP tunnel.
-6. Open `https://<lb_ip>` (output `lb_ip`). The certificate is self-signed, the browser warns.
-7. Shell on a server: `gcloud compute ssh <name> --zone <zone> --tunnel-through-iap`.
-
-If the first deploy is needed before CI runs, run it by hand on the server node: `sudo bash /opt/app-repo/scripts/deploy.sh <image-tag>` (the image must be pushed first).
-
-## Tear down (important: the free credit is limited)
+## Tear down (important, the budget is $40)
 ```bash
 cd terraform && terraform destroy
 ```
-Then check Compute Engine, disks, snapshots, Cloud NAT, load balancer, Cloud Storage and Artifact Registry in the console.
+Then delete the leftover DLM snapshots by hand and check EC2, EBS, NAT, ALB, S3 and ECR in the console.
 
 ## Secrets
-No secret is in this repository. Passwords are generated by Terraform and live in Secret Manager.
+No secret is in this repository. Passwords are generated by Terraform and live in SSM Parameter Store.
 Never commit `.env`, `terraform.tfstate` or `*.tfvars` other than the variant file.

@@ -1,7 +1,7 @@
 # Evidence commands for the report (section 7)
 
-Run them on the DB primary (gcloud compute ssh <db-primary-name> --zone <zone> --tunnel-through-iap, then `sudo -i`).
-The passwords are in Secret Manager: do not paste them into the report.
+Run them on the DB primary (aws ssm start-session --target <db-primary-id>, then `sudo -i`).
+The passwords are in SSM Parameter Store: do not paste them into the report.
 
 ```bash
 # weak password must be rejected by MySQL (min length 16)
@@ -11,11 +11,11 @@ mysql -e "CREATE USER 'ok'@'localhost' IDENTIFIED BY 'Abcdefghijk12345';"       
 mysql -e "DROP USER 'ok'@'localhost';"
 
 # denied action for app_ro (read only): INSERT must fail
-APP_RO=$(gcloud secrets versions access latest --secret=ci-aizhan-sagatova-4011-db-app-ro-password)
+APP_RO=$(aws ssm get-parameter --region eu-central-1 --name /ci-aizhan-sagatova-4011/db/app_ro_password --with-decryption --query Parameter.Value --output text)
 mysql -u app_ro -p"$APP_RO" -h 10.249.20.10 -e "INSERT INTO campus.items(title) VALUES('x');"   # ERROR 1142: INSERT command denied
 
 # denied action for app_rw: DROP must fail
-APP_RW=$(gcloud secrets versions access latest --secret=ci-aizhan-sagatova-4011-db-app-rw-password)
+APP_RW=$(aws ssm get-parameter --region eu-central-1 --name /ci-aizhan-sagatova-4011/db/app_rw_password --with-decryption --query Parameter.Value --output text)
 mysql -u app_rw -p"$APP_RW" -h 10.249.20.10 -e "DROP TABLE campus.items;"                       # ERROR 1142: DROP command denied
 
 # replication status (on the replica)
@@ -27,5 +27,5 @@ so for these two commands run them from a k3s node (open a session to the server
 App checker (weak password rejected):
 
 ```bash
-curl -sk https://<lb-ip>/api/admin/check-password -H 'content-type: application/json' -d '{"password":"password123"}'
+curl -sk https://<alb-dns>/api/admin/check-password -H 'content-type: application/json' -d '{"password":"password123"}'
 ```

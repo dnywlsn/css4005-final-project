@@ -1,18 +1,8 @@
 output "nodes" {
-  description = "name, zone and self link of every node (for the load balancer)"
-  value = {
-    for k, v in google_compute_instance_from_template.node : k => {
-      name      = v.name
-      zone      = v.zone
-      self_link = v.self_link
-    }
-  }
+  description = "map name -> instance id (used by the load balancer and the alarms)"
+  value       = { for k, v in aws_instance.node : k => v.id }
 }
 
-output "server_name" {
-  value = google_compute_instance_from_template.node["server"].name
-}
-
-output "server_zone" {
-  value = google_compute_instance_from_template.node["server"].zone
+output "server_id" {
+  value = aws_instance.node["server"].id
 }

@@ -1,141 +1,107 @@
-# Global external HTTPS load balancer in front of the k3s nodes (Traefik on port 80 of every node).
-# Backends are in 2 zones (one instance group per zone), health check GET /readyz.
+# =====================================================================
+# Application Load Balancer in 2 zones -> k3s ingress (Traefik) on port 80 of the nodes.
+# Health check: /readyz through the ingress (the app checks DB and bucket there).
+# =====================================================================
+resource "aws_lb" "app" {
+  name               = "${var.prefix}-alb"
+  load_balancer_type = "application"
+  internal           = false
+  security_groups    = [var.alb_sg_id]
+  subnets            = var.public_subnet_ids
 
-locals {
-  zones = distinct([for n in var.nodes : n.zone])
+  drop_invalid_header_fields = true
+  idle_timeout               = 60
+
+  tags = { Name = "${var.prefix}-alb" }
 }
 
-resource "google_compute_global_address" "lb" {
-  name = "${var.prefix}-lb-ip"
-}
+resource "aws_lb_target_group" "nodes" {
+  name                 = "${var.prefix}-tg"
+  port                 = 80
+  protocol             = "HTTP"
+  vpc_id               = var.vpc_id
+  target_type          = "instance"
+  deregistration_delay = 30
 
-resource "google_compute_health_check" "app" {
-  name                = "${var.prefix}-hc"
-  check_interval_sec  = 15
-  timeout_sec         = 5
-  healthy_threshold   = 2
-  unhealthy_threshold = 2
-
-  http_health_check {
-    port         = 80
-    request_path = "/readyz"
+  health_check {
+    path                = "/readyz"
+    port                = "traffic-port"
+    protocol            = "HTTP"
+    matcher             = "200"
+    interval            = 15
+    timeout             = 5
+    healthy_threshold   = 2
+    unhealthy_threshold = 2
   }
 
-  log_config {
-    enable = true
-  }
+  tags = { Name = "${var.prefix}-tg" }
 }
 
-# one unmanaged instance group per zone, the nodes are put into the group of their zone
-resource "google_compute_instance_group" "zone" {
-  for_each  = toset(local.zones)
-  name      = "${var.prefix}-ig-${each.value}"
-  zone      = each.value
-  instances = [for n in var.nodes : n.self_link if n.zone == each.value]
+resource "aws_lb_target_group_attachment" "node" {
+  for_each = var.nodes
 
-  named_port {
-    name = "http"
-    port = 80
-  }
+  target_group_arn = aws_lb_target_group.nodes.arn
+  target_id        = each.value
+  port             = 80
 }
 
-resource "google_compute_backend_service" "app" {
-  name                  = "${var.prefix}-backend"
-  protocol              = "HTTP"
-  port_name             = "http"
-  load_balancing_scheme = "EXTERNAL_MANAGED"
-  timeout_sec           = 30
-  health_checks         = [google_compute_health_check.app.id]
-
-  dynamic "backend" {
-    for_each = google_compute_instance_group.zone
-    content {
-      group           = backend.value.id
-      balancing_mode  = "UTILIZATION"
-      max_utilization = 0.8
-      capacity_scaler = 1.0
-    }
-  }
-
-  log_config {
-    enable      = true
-    sample_rate = 1.0
-  }
-}
-
-resource "google_compute_url_map" "https" {
-  name            = "${var.prefix}-urlmap"
-  default_service = google_compute_backend_service.app.id
-}
-
-# ---------- HTTPS with a self-signed certificate (no domain name, see ADR-004) ----------
-resource "tls_private_key" "lb" {
+# ---------------- HTTPS with a self-signed certificate ----------------
+# No domain name -> no ACM certificate that browsers trust. The browser will show a
+# warning. With a real domain I would use a free ACM certificate (see report, ADR-004).
+resource "tls_private_key" "alb" {
   algorithm = "RSA"
   rsa_bits  = 2048
 }
 
-resource "tls_self_signed_cert" "lb" {
-  private_key_pem       = tls_private_key.lb.private_key_pem
-  validity_period_hours = 8760
-  allowed_uses          = ["key_encipherment", "digital_signature", "server_auth"]
+resource "tls_self_signed_cert" "alb" {
+  private_key_pem       = tls_private_key.alb.private_key_pem
+  validity_period_hours = 24 * 90
 
   subject {
-    common_name  = "${var.prefix}.example.com"
+    common_name  = "${var.prefix}.local"
     organization = "CSS4005 student project"
   }
+
+  allowed_uses = ["key_encipherment", "digital_signature", "server_auth"]
 }
 
-resource "google_compute_ssl_certificate" "lb" {
-  name_prefix = "${var.prefix}-cert-"
-  private_key = tls_private_key.lb.private_key_pem
-  certificate = tls_self_signed_cert.lb.cert_pem
+resource "aws_acm_certificate" "alb" {
+  private_key      = tls_private_key.alb.private_key_pem
+  certificate_body = tls_self_signed_cert.alb.cert_pem
+
+  tags = { Name = "${var.prefix}-self-signed" }
 
   lifecycle {
     create_before_destroy = true
   }
 }
 
-resource "google_compute_ssl_policy" "modern" {
-  name            = "${var.prefix}-ssl-policy"
-  profile         = "MODERN"
-  min_tls_version = "TLS_1_2" # TLS 1.2 and 1.3
-}
+resource "aws_lb_listener" "https" {
+  load_balancer_arn = aws_lb.app.arn
+  port              = 443
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  certificate_arn   = aws_acm_certificate.alb.arn
 
-resource "google_compute_target_https_proxy" "https" {
-  name             = "${var.prefix}-https-proxy"
-  url_map          = google_compute_url_map.https.id
-  ssl_certificates = [google_compute_ssl_certificate.lb.id]
-  ssl_policy       = google_compute_ssl_policy.modern.id
-}
-
-resource "google_compute_global_forwarding_rule" "https" {
-  name                  = "${var.prefix}-https"
-  load_balancing_scheme = "EXTERNAL_MANAGED"
-  target                = google_compute_target_https_proxy.https.id
-  ip_address            = google_compute_global_address.lb.address
-  port_range            = "443"
-}
-
-# ---------- port 80 only redirects to HTTPS ----------
-resource "google_compute_url_map" "redirect" {
-  name = "${var.prefix}-redirect"
-
-  default_url_redirect {
-    https_redirect         = true
-    redirect_response_code = "MOVED_PERMANENTLY_DEFAULT"
-    strip_query            = false
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.nodes.arn
   }
 }
 
-resource "google_compute_target_http_proxy" "redirect" {
-  name    = "${var.prefix}-http-proxy"
-  url_map = google_compute_url_map.redirect.id
-}
+# plain HTTP only redirects to HTTPS
+resource "aws_lb_listener" "http" {
+  load_balancer_arn = aws_lb.app.arn
+  port              = 80
+  protocol          = "HTTP"
 
-resource "google_compute_global_forwarding_rule" "http" {
-  name                  = "${var.prefix}-http"
-  load_balancing_scheme = "EXTERNAL_MANAGED"
-  target                = google_compute_target_http_proxy.redirect.id
-  ip_address            = google_compute_global_address.lb.address
-  port_range            = "80"
+  default_action {
+    type = "redirect"
+
+    redirect {
+      port        = "443"
+      protocol    = "HTTPS"
+      status_code = "HTTP_301"
+    }
+  }
 }

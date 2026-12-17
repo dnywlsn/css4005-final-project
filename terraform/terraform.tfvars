@@ -17,9 +17,7 @@ alert_5xx_per_min       = 20
 backup_retention_days   = 14
 
 # other settings
-project_id      = "ci-aizhan-sagatova-4011-final"
-billing_account = "" # fill in: Billing, Account management, Billing account ID (01ABCD-234567-89EFGH)
-region          = "europe-west3"
-alert_email     = "ayzhansagatova@icloud.com"
-github_repo     = "CHANGE-ME/CHANGE-ME" # owner/repo of my public repository
-app_owner       = "Sagatova Aizhan (CHANGE-ME student id)"
+region      = "us-east-1"
+alert_email = "ayzhansagatova@icloud.com"
+github_repo = "dnywlsn/css4005-final-project" # owner/repo of my public repository
+app_owner   = "Sagatova Aizhan (CHANGE-ME student id)"
