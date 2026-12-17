@@ -11,11 +11,11 @@ mysql -e "CREATE USER 'ok'@'localhost' IDENTIFIED BY 'Abcdefghijk12345';"       
 mysql -e "DROP USER 'ok'@'localhost';"
 
 # denied action for app_ro (read only): INSERT must fail
-APP_RO=$(aws ssm get-parameter --region eu-central-1 --name /ci-aizhan-sagatova-4011/db/app_ro_password --with-decryption --query Parameter.Value --output text)
+APP_RO=$(aws ssm get-parameter --region us-east-1 --name /ci-aizhan-sagatova-4011/db/app_ro_password --with-decryption --query Parameter.Value --output text)
 mysql -u app_ro -p"$APP_RO" -h 10.249.20.10 -e "INSERT INTO campus.items(title) VALUES('x');"   # ERROR 1142: INSERT command denied
 
 # denied action for app_rw: DROP must fail
-APP_RW=$(aws ssm get-parameter --region eu-central-1 --name /ci-aizhan-sagatova-4011/db/app_rw_password --with-decryption --query Parameter.Value --output text)
+APP_RW=$(aws ssm get-parameter --region us-east-1 --name /ci-aizhan-sagatova-4011/db/app_rw_password --with-decryption --query Parameter.Value --output text)
 mysql -u app_rw -p"$APP_RW" -h 10.249.20.10 -e "DROP TABLE campus.items;"                       # ERROR 1142: DROP command denied
 
 # replication status (on the replica)
