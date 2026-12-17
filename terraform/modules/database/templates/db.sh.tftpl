@@ -71,6 +71,8 @@ CNF
 if [ "$ROLE" = "replica" ]; then
   echo "relay_log = relay-bin" >> /etc/mysql/mysql.conf.d/zz-campus.cnf
 fi
+# umask is 077 in this script, but mysqld runs as user mysql and must be able to read the file
+chmod 644 /etc/mysql/mysql.conf.d/zz-campus.cnf
 systemctl restart mysql
 
 # ---------- 4. password policy inside MySQL (variant: min length ${password_min_length}) ----------
