@@ -42,7 +42,6 @@ resource "aws_launch_template" "primary" {
     name = var.instance_profile
   }
 
-  vpc_security_group_ids = [var.db_sg_id]
 
   # IMDSv2 only
   metadata_options {
@@ -98,7 +97,6 @@ resource "aws_launch_template" "replica" {
     name = var.instance_profile
   }
 
-  vpc_security_group_ids = [var.db_sg_id]
 
   metadata_options {
     http_endpoint               = "enabled"
@@ -144,9 +142,9 @@ resource "aws_launch_template" "replica" {
 
 # ---------------- the two servers ----------------
 resource "aws_instance" "primary" {
-  subnet_id                   = var.db_subnet_ids[0]
-  private_ip                  = local.primary_ip
-  associate_public_ip_address = false
+  subnet_id              = var.db_subnet_ids[0]
+  private_ip             = local.primary_ip
+  vpc_security_group_ids = [var.db_sg_id]
 
   ebs_optimized = true
 
@@ -171,9 +169,9 @@ resource "aws_instance" "primary" {
 }
 
 resource "aws_instance" "replica" {
-  subnet_id                   = var.db_subnet_ids[1]
-  private_ip                  = local.replica_ip
-  associate_public_ip_address = false
+  subnet_id              = var.db_subnet_ids[1]
+  private_ip             = local.replica_ip
+  vpc_security_group_ids = [var.db_sg_id]
 
   ebs_optimized = true
 

@@ -1,13 +1,15 @@
 # ---------------- S3 bucket: attachments (attachments/) and DB backups (backups/) ----------------
-resource "aws_s3_bucket" "files" {
-  bucket        = "${var.prefix}-files"
-  force_destroy = true # so terraform destroy works even if the bucket has files
-
-  tags = { Name = "${var.prefix}-files" }
+# The bucket is created once (by the first apply). In the AWS Academy Learner Lab
+# the service control policy denies s3:GetBucketObjectLockConfiguration, which the
+# aws_s3_bucket resource reads on every refresh and fails. So the bucket is read
+# with a data source and all its settings are separate resources below.
+# On a fresh account create it first: aws s3api create-bucket --bucket <prefix>-files
+data "aws_s3_bucket" "files" {
+  bucket = "${var.prefix}-files"
 }
 
 resource "aws_s3_bucket_public_access_block" "files" {
-  bucket                  = aws_s3_bucket.files.id
+  bucket                  = data.aws_s3_bucket.files.id
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true
@@ -15,21 +17,21 @@ resource "aws_s3_bucket_public_access_block" "files" {
 }
 
 resource "aws_s3_bucket_ownership_controls" "files" {
-  bucket = aws_s3_bucket.files.id
+  bucket = data.aws_s3_bucket.files.id
   rule {
     object_ownership = "BucketOwnerEnforced"
   }
 }
 
 resource "aws_s3_bucket_versioning" "files" {
-  bucket = aws_s3_bucket.files.id
+  bucket = data.aws_s3_bucket.files.id
   versioning_configuration {
     status = "Enabled"
   }
 }
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "files" {
-  bucket = aws_s3_bucket.files.id
+  bucket = data.aws_s3_bucket.files.id
   rule {
     apply_server_side_encryption_by_default {
       sse_algorithm = "AES256"
@@ -38,7 +40,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "files" {
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "files" {
-  bucket = aws_s3_bucket.files.id
+  bucket = data.aws_s3_bucket.files.id
 
   # attachments: old versions go to a cheaper class, then expire
   rule {
@@ -116,8 +118,8 @@ data "aws_iam_policy_document" "tls_only" {
     effect  = "Deny"
     actions = ["s3:*"]
     resources = [
-      aws_s3_bucket.files.arn,
-      "${aws_s3_bucket.files.arn}/*",
+      data.aws_s3_bucket.files.arn,
+      "${data.aws_s3_bucket.files.arn}/*",
     ]
 
     principals {
@@ -134,7 +136,7 @@ data "aws_iam_policy_document" "tls_only" {
 }
 
 resource "aws_s3_bucket_policy" "files" {
-  bucket     = aws_s3_bucket.files.id
+  bucket     = data.aws_s3_bucket.files.id
   policy     = data.aws_iam_policy_document.tls_only.json
   depends_on = [aws_s3_bucket_public_access_block.files]
 }

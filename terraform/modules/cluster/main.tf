@@ -29,7 +29,6 @@ resource "aws_launch_template" "node" {
     name = var.instance_profile
   }
 
-  vpc_security_group_ids = [var.node_sg_id]
 
   # IMDSv2 only. hop limit 2 so that pods could use it too (the app does not need keys,
   # it gets the bucket access from the node role)
@@ -83,9 +82,9 @@ resource "aws_launch_template" "node" {
 resource "aws_instance" "node" {
   for_each = local.nodes
 
-  subnet_id                   = var.app_subnet_ids[each.value.az_index]
-  private_ip                  = each.value.ip
-  associate_public_ip_address = false
+  subnet_id              = var.app_subnet_ids[each.value.az_index]
+  private_ip             = each.value.ip
+  vpc_security_group_ids = [var.node_sg_id]
 
   ebs_optimized = true
 

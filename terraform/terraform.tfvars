@@ -20,4 +20,4 @@ backup_retention_days   = 14
 region      = "us-east-1"
 alert_email = "ayzhansagatova@icloud.com"
 github_repo = "dnywlsn/css4005-final-project" # owner/repo of my public repository
-app_owner   = "Sagatova Aizhan (CHANGE-ME student id)"
+app_owner   = "Sagatova Aizhan (s23067570)"
