@@ -1,15 +1,18 @@
 #!/bin/bash
-# Start-up script of a MySQL server. It runs once on the first boot (user data).
+# Start-up script of a MySQL server (GCE metadata startup-script).
 # The same script is used for both roles: ROLE=primary or ROLE=replica.
-# No passwords are written here: they are read from SSM Parameter Store with the instance role.
+# No passwords are written here: they are read from Secret Manager with the VM service account.
 set -eu
 umask 077
+
+# GCE runs a start-up script on every boot, this one must run only once
+[ -f /var/lib/campus-startup-done ] && exit 0
 exec >> /var/log/user-data.log 2>&1
 chmod 600 /var/log/user-data.log
 
 export DEBIAN_FRONTEND=noninteractive
 export PATH=$PATH:/snap/bin
-REGION=${region}
+PROJECT=${project_id}
 PREFIX=${prefix}
 ROLE=${role}
 PRIMARY_IP=${primary_ip}
@@ -17,32 +20,25 @@ BUCKET=${bucket}
 
 echo "== start: role $ROLE =="
 
-# ---------- 1. packages, patching, aws cli ----------
+# ---------- 1. packages, patching, gcloud ----------
 apt-get update -y
-apt-get install -y unattended-upgrades xfsprogs jq unzip curl
+apt-get install -y unattended-upgrades xfsprogs jq curl
 systemctl enable --now unattended-upgrades
-snap install aws-cli --classic
+command -v gcloud >/dev/null 2>&1 || snap install google-cloud-cli --classic
 
-# wait until the NAT works (the aws cli must reach SSM)
+# wait until the NAT works and the secrets can be read
 for i in $(seq 1 40); do
-  aws ssm get-parameter --region $REGION --name "/$PREFIX/db/admin_password" --query Parameter.Name --output text >/dev/null 2>&1 && break
+  gcloud secrets versions access latest --secret="$PREFIX-db-admin-password" --project=$PROJECT >/dev/null 2>&1 && break
   echo "waiting for network/secrets ($i)"; sleep 15
 done
 
 getp() {
-  aws ssm get-parameter --region $REGION --name "/$PREFIX/db/$1" --with-decryption --query Parameter.Value --output text
+  gcloud secrets versions access latest --secret="$PREFIX-db-$1" --project=$PROJECT
 }
 
 # ---------- 2. separate data disk (not the OS disk) for /var/lib/mysql ----------
-ROOT_PARENT=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")
-DATA_DEV=""
-for i in $(seq 1 40); do
-  for d in $(lsblk -dpno NAME,TYPE | awk '$2=="disk"{print $1}'); do
-    if [ "$(basename $d)" != "$ROOT_PARENT" ]; then DATA_DEV=$d; fi
-  done
-  [ -n "$DATA_DEV" ] && break
-  sleep 5
-done
+DATA_DEV=/dev/disk/by-id/google-mysql-data
+for i in $(seq 1 40); do [ -e $DATA_DEV ] && break; sleep 3; done
 echo "data disk: $DATA_DEV"
 # xfs has no lost+found, so mysql can use the empty mount point directly
 blkid $DATA_DEV >/dev/null 2>&1 || mkfs.xfs $DATA_DEV
@@ -87,15 +83,16 @@ SQL
 
 # ---------- 5. primary: database, roles (users are replicated to the replica) ----------
 if [ "$ROLE" = "primary" ]; then
-  ADMIN_PW=$(getp admin_password)
-  RW_PW=$(getp app_rw_password)
-  RO_PW=$(getp app_ro_password)
-  REPL_PW=$(getp repl_password)
+  ADMIN_PW=$(getp admin-password)
+  RW_PW=$(getp app-rw-password)
+  RO_PW=$(getp app-ro-password)
+  REPL_PW=$(getp repl-password)
+  MON_PW=$(getp monitor-password)
 
   mysql <<SQL
 CREATE DATABASE IF NOT EXISTS campus;
 
--- admin: schema owner, works only from the server itself (via SSM Session Manager). The app never uses it.
+-- admin: schema owner, works only from the server itself (via IAP shell). The app never uses it.
 CREATE USER IF NOT EXISTS 'admin'@'localhost' IDENTIFIED BY '$ADMIN_PW';
 GRANT ALL PRIVILEGES ON campus.* TO 'admin'@'localhost';
 %{ for h in app_hosts ~}
@@ -110,14 +107,18 @@ GRANT SELECT ON campus.* TO 'app_ro'@'${h}';
 %{ endfor ~}
 %{ for h in db_hosts ~}
 
--- replication user: only from the db subnets
+-- replication user: only from the db subnet
 CREATE USER IF NOT EXISTS 'repl'@'${h}' IDENTIFIED BY '$REPL_PW' REQUIRE SSL;
 GRANT REPLICATION SLAVE ON *.* TO 'repl'@'${h}';
 %{ endfor ~}
+
+-- monitor: read only status for the Ops Agent (metrics, replication lag), local only
+CREATE USER IF NOT EXISTS 'monitor'@'localhost' IDENTIFIED BY '$MON_PW';
+GRANT PROCESS, REPLICATION CLIENT, SELECT ON *.* TO 'monitor'@'localhost';
 FLUSH PRIVILEGES;
 SQL
 
-  # ---------- hourly logical backup to S3 (this is what meets the RPO) ----------
+  # ---------- hourly logical backup to Cloud Storage (this is what meets the RPO) ----------
   cat > /usr/local/bin/mysql-backup.sh <<'BACKUP'
 #!/bin/bash
 set -eu
@@ -125,11 +126,11 @@ export PATH=$PATH:/snap/bin
 TS=$(date -u +%Y%m%dT%H%M%SZ)
 FILE=/tmp/campus-$TS.sql.gz
 mysqldump --single-transaction --routines --triggers --set-gtid-purged=OFF --databases campus | gzip > $FILE
-aws s3 cp $FILE s3://BUCKET_NAME/backups/campus-$TS.sql.gz --sse AES256 --region REGION_NAME
+gcloud storage cp $FILE gs://BUCKET_NAME/backups/campus-$TS.sql.gz
 rm -f $FILE
 echo "backup ok $TS"
 BACKUP
-  sed -i "s/BUCKET_NAME/$BUCKET/; s/REGION_NAME/$REGION/" /usr/local/bin/mysql-backup.sh
+  sed -i "s/BUCKET_NAME/$BUCKET/" /usr/local/bin/mysql-backup.sh
   chmod 700 /usr/local/bin/mysql-backup.sh
   echo "${backup_cron} root /usr/local/bin/mysql-backup.sh >> /var/log/mysql-backup.log 2>&1" > /etc/cron.d/mysql-backup
   chmod 644 /etc/cron.d/mysql-backup
@@ -137,7 +138,7 @@ fi
 
 # ---------- 6. replica: connect to the primary ----------
 if [ "$ROLE" = "replica" ]; then
-  REPL_PW=$(getp repl_password)
+  REPL_PW=$(getp repl-password)
   # wait until the primary is ready and the repl user exists
   for i in $(seq 1 60); do
     MYSQL_PWD=$REPL_PW mysql -h $PRIMARY_IP -u repl --ssl-mode=REQUIRED -e "select 1" >/dev/null 2>&1 && break
@@ -155,48 +156,49 @@ START REPLICA;
 SQL
   # now the replica becomes read only (only the replication thread can write to it)
   mysql -e "SET PERSIST read_only = ON; SET PERSIST super_read_only = ON;"
-
-  # replication lag -> CloudWatch custom metric, every minute
-  cat > /usr/local/bin/lag-metric.sh <<'LAG'
-#!/bin/bash
-export PATH=$PATH:/snap/bin
-LAG=$(mysql -e 'SHOW REPLICA STATUS\G' | awk '/Seconds_Behind_Source/ {print $2}')
-if [ -z "$LAG" ] || [ "$LAG" = "NULL" ]; then LAG=9999; fi
-aws cloudwatch put-metric-data --region REGION_NAME --namespace PREFIX_NAME \
-  --metric-name ReplicationLagSeconds --dimensions Role=replica --value $LAG
-LAG
-  sed -i "s/REGION_NAME/$REGION/; s/PREFIX_NAME/$PREFIX/" /usr/local/bin/lag-metric.sh
-  chmod 700 /usr/local/bin/lag-metric.sh
-  echo "* * * * * root /usr/local/bin/lag-metric.sh >> /var/log/lag-metric.log 2>&1" > /etc/cron.d/lag-metric
-  chmod 644 /etc/cron.d/lag-metric
 fi
 
-# ---------- 7. CloudWatch agent: mysql error log, user-data log, disk and memory ----------
-curl -sSL -o /tmp/cwagent.deb "https://amazoncloudwatch-agent-$REGION.s3.$REGION.amazonaws.com/ubuntu/amd64/latest/amazon-cloudwatch-agent.deb"
-dpkg -i /tmp/cwagent.deb
-cat > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json <<CW
-{
-  "agent": { "run_as_user": "root" },
-  "metrics": {
-    "append_dimensions": { "InstanceId": "\$${aws:InstanceId}" },
-    "metrics_collected": {
-      "mem":  { "measurement": ["mem_used_percent"] },
-      "disk": { "measurement": ["used_percent"], "resources": ["/", "/var/lib/mysql"] }
-    }
-  },
-  "logs": {
-    "logs_collected": {
-      "files": {
-        "collect_list": [
-          { "file_path": "/var/log/mysql/error.log", "log_group_name": "/$PREFIX/mysql", "log_stream_name": "$ROLE-error" },
-          { "file_path": "/var/log/mysql-backup.log", "log_group_name": "/$PREFIX/mysql", "log_stream_name": "$ROLE-backup" },
-          { "file_path": "/var/log/user-data.log", "log_group_name": "/$PREFIX/boot", "log_stream_name": "$ROLE" }
-        ]
-      }
-    }
-  }
-}
-CW
-/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json -s
+# ---------- 7. Ops Agent: mysql error log, boot log, mysql metrics (incl. replication lag) ----------
+MON_PW=$(getp monitor-password)
+curl -sSo /tmp/add-ops-repo.sh https://dl.google.com/cloudagents/add-google-cloud-ops-agent-repo.sh
+bash /tmp/add-ops-repo.sh --also-install
 
+# the monitor user is created on the primary and copied to the replica by replication
+cat > /etc/google-cloud-ops-agent/config.yaml <<OPS
+logging:
+  receivers:
+    mysql_error:
+      type: files
+      include_paths: [/var/log/mysql/error.log]
+    mysql_backup:
+      type: files
+      include_paths: [/var/log/mysql-backup.log]
+    boot:
+      type: files
+      include_paths: [/var/log/user-data.log]
+  service:
+    pipelines:
+      mysql_error:
+        receivers: [mysql_error]
+      mysql_backup:
+        receivers: [mysql_backup]
+      boot:
+        receivers: [boot]
+metrics:
+  receivers:
+    mysql:
+      type: mysql
+      username: monitor
+      password: $MON_PW
+      endpoint: localhost:3306
+      collection_interval: 60s
+  service:
+    pipelines:
+      mysql:
+        receivers: [mysql]
+OPS
+chmod 600 /etc/google-cloud-ops-agent/config.yaml
+systemctl restart google-cloud-ops-agent
+
+touch /var/lib/campus-startup-done
 echo "== done: role $ROLE =="

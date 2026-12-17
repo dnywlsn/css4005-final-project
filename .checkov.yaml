@@ -7,22 +7,6 @@ directory:
 compact: true
 quiet: true
 skip-check:
-  - CKV2_AWS_11   # VPC flow logs: ingestion cost, not needed for the project
-  - CKV2_AWS_28   # WAF on the ALB: extra (documented as future work)
-  - CKV2_AWS_41   # false positive: the role is attached through the launch template
-  - CKV2_AWS_5    # false positive: security groups are used by launch templates
-  - CKV2_AWS_62   # S3 event notifications: not needed
-  - CKV_AWS_126   # detailed (1 min) EC2 monitoring costs money, 5 min is enough
-  - CKV_AWS_136   # ECR with SSE (AES256) is enough, a KMS key costs money
-  - CKV_AWS_144   # no cross-region replication (cost, RPO is met by hourly backups)
-  - CKV_AWS_145   # S3 SSE-S3 is enough, a KMS key costs money
-  - CKV_AWS_150   # ALB deletion protection would block terraform destroy (teardown is required)
-  - CKV_AWS_158   # log groups are not encrypted with KMS (cost), retention is only 7 days
-  - CKV_AWS_18    # S3 access logging: not needed
-  - CKV_AWS_26    # SNS with the AWS managed key cannot receive CloudWatch alarms
-  - CKV_AWS_260   # port 80 on the ALB is open to the internet on purpose, it only redirects to 443
-  - CKV_AWS_337   # SSM parameters use the AWS managed key (a CMK costs money)
-  - CKV_AWS_338   # log retention 7 days instead of 1 year (cost)
-  - CKV_AWS_341   # hop limit 2 is needed so that pods can read the node role (IMDSv2 is still required)
-  - CKV_AWS_394   # availability zone data source: low risk
-  - CKV_AWS_91    # ALB access logs: not needed
+  - CKV_GCP_37  # CSEK on the data disks: disks are already encrypted with Google-managed keys; own keys need key handling and a restore plan (future work)
+  - CKV_GCP_84  # CMEK on Artifact Registry: images are not secret, Google-managed encryption is enough here
+  - CKV_GCP_62  # access logs of the bucket need a second log bucket; cost and not needed (audit logs + Cloud Logging are on)

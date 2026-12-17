@@ -1,259 +1,145 @@
-# =====================================================================
-# Self-hosted MySQL 8 on EC2 (no RDS): one primary (zone a) + one replica
-# (zone b) with asynchronous GTID replication.
-# =====================================================================
-data "aws_ssm_parameter" "ubuntu_ami" {
-  name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
-}
+# Self-hosted MySQL 8: primary in zone a, replica in zone b (no Cloud SQL).
+# Each server comes from its own instance template with a start-up script (no manual steps).
 
 locals {
-  # fixed private IPs, so the replica and the app always know where the primary is
-  primary_ip = cidrhost(var.db_subnet_cidrs[0], 10)
-  replica_ip = cidrhost(var.db_subnet_cidrs[1], 10)
+  servers = {
+    primary = {
+      zone      = var.zones[0]
+      ip        = cidrhost(var.db_subnet_cidr, 10) # 10.249.20.10
+      server_id = 1
+    }
+    replica = {
+      zone      = var.zones[1]
+      ip        = cidrhost(var.db_subnet_cidr, 11) # 10.249.20.11
+      server_id = 2
+    }
+  }
 
-  # backup every RPO (1 hour -> every hour)
-  backup_cron = var.rpo_minutes >= 60 ? "0 */${floor(var.rpo_minutes / 60)} * * *" : "*/${var.rpo_minutes} * * * *"
+  # the subnets are regional /24 blocks, so one host pattern covers both zones
+  app_host_pattern = "${join(".", slice(split(".", cidrhost(var.app_subnet_cidr, 0)), 0, 3))}.%"
+  db_host_pattern  = "${join(".", slice(split(".", cidrhost(var.db_subnet_cidr, 0)), 0, 3))}.%"
 
-  # app users may log in only from the app subnets (10.249.10.% and 10.249.11.%)
-  app_hosts = [for c in var.app_subnet_cidrs : "${join(".", slice(split(".", cidrhost(c, 1)), 0, 3))}.%"]
-  db_hosts  = [for c in var.db_subnet_cidrs : "${join(".", slice(split(".", cidrhost(c, 1)), 0, 3))}.%"]
+  # backup every rpo_minutes (variant RPO 60 min = every hour)
+  backup_cron = var.rpo_minutes >= 60 ? "0 * * * *" : "*/${var.rpo_minutes} * * * *"
 
-  common = {
-    prefix              = var.prefix
+  # snapshots every full hour (the smallest GCP cycle); 14 days retention from the variant
+  snapshot_hours = max(1, ceil(var.rpo_minutes / 60))
+}
+
+resource "google_compute_instance_template" "db" {
+  for_each     = local.servers
+  name_prefix  = "${var.prefix}-db-${each.key}-"
+  machine_type = var.machine_type
+  tags         = ["db"]
+
+  disk {
+    source_image = "ubuntu-os-cloud/ubuntu-2404-lts-amd64"
+    disk_type    = "pd-balanced"
+    disk_size_gb = 20
+    boot         = true
+    auto_delete  = true
+  }
+
+  network_interface {
+    subnetwork = var.subnet_id
+    # no access_config block = no external IP
+  }
+
+  service_account {
+    email  = var.service_account_email
+    scopes = ["cloud-platform"]
+  }
+
+  shielded_instance_config {
+    enable_secure_boot          = true
+    enable_vtpm                 = true
+    enable_integrity_monitoring = true
+  }
+
+  metadata = {
+    enable-oslogin         = "TRUE" # shell with IAM, not with SSH keys
+    block-project-ssh-keys = "TRUE"
+  }
+
+  # no secrets in here, the script reads them from Secret Manager with the service account
+  metadata_startup_script = templatefile("${path.module}/templates/db.sh.tftpl", {
+    project_id          = var.project_id
     region              = var.region
+    prefix              = var.prefix
+    role                = each.key
+    primary_ip          = local.servers["primary"].ip
     bucket              = var.bucket_name
-    primary_ip          = local.primary_ip
+    server_id           = each.value.server_id
+    binlog_seconds      = var.backup_retention_days * 86400
     password_min_length = var.password_min_length
     special_char_count  = var.password_require_symbol ? 1 : 0
-    binlog_seconds      = var.backup_retention_days * 86400
-    app_hosts           = local.app_hosts
-    db_hosts            = local.db_hosts
+    app_hosts           = [local.app_host_pattern]
+    db_hosts            = [local.db_host_pattern]
     backup_cron         = local.backup_cron
+  })
+
+  lifecycle {
+    create_before_destroy = true
   }
 }
 
-# ---------------- launch templates (one per DB role) ----------------
-resource "aws_launch_template" "primary" {
-  name          = "${var.prefix}-db-primary-lt"
-  image_id      = data.aws_ssm_parameter.ubuntu_ami.value
-  instance_type = var.instance_type
+# separate data disk for /var/lib/mysql (the OS disk is another disk)
+resource "google_compute_disk" "data" {
+  for_each = local.servers
+  name     = "${var.prefix}-db-${each.key}-data"
+  type     = "pd-balanced"
+  size     = var.disk_gb
+  zone     = each.value.zone
+}
 
-  iam_instance_profile {
-    name = var.instance_profile
+resource "google_compute_instance_from_template" "db" {
+  for_each                  = local.servers
+  name                      = "${var.prefix}-db-${each.key}"
+  zone                      = each.value.zone
+  source_instance_template  = google_compute_instance_template.db[each.key].self_link_unique
+  allow_stopping_for_update = true
+
+  network_interface {
+    subnetwork = var.subnet_id
+    network_ip = each.value.ip
   }
 
-  vpc_security_group_ids = [var.db_sg_id]
-
-  # IMDSv2 only
-  metadata_options {
-    http_endpoint               = "enabled"
-    http_tokens                 = "required"
-    http_put_response_hop_limit = 1
-  }
-
-  # OS disk (encrypted)
-  block_device_mappings {
-    device_name = "/dev/sda1"
-    ebs {
-      volume_size           = 12
-      volume_type           = "gp3"
-      encrypted             = true
-      delete_on_termination = true
-    }
-  }
-
-  # separate DATA disk for /var/lib/mysql (encrypted, snapshotted every hour)
-  block_device_mappings {
-    device_name = "/dev/sdf"
-    ebs {
-      volume_size           = var.disk_gb
-      volume_type           = "gp3"
-      encrypted             = true
-      delete_on_termination = true
-    }
-  }
-
-  user_data = base64encode(templatefile("${path.module}/templates/db.sh.tftpl", merge(local.common, {
-    role      = "primary"
-    server_id = 1
-  })))
-
-  tag_specifications {
-    resource_type = "instance"
-    tags          = { Name = "${var.prefix}-db-primary", Role = "db-primary" }
-  }
-
-  tag_specifications {
-    resource_type = "volume"
-    tags          = { Name = "${var.prefix}-db-primary-data" }
+  attached_disk {
+    source      = google_compute_disk.data[each.key].self_link
+    device_name = "mysql-data"
   }
 }
 
-resource "aws_launch_template" "replica" {
-  name          = "${var.prefix}-db-replica-lt"
-  image_id      = data.aws_ssm_parameter.ubuntu_ami.value
-  instance_type = var.instance_type
+# ---------- hourly snapshots of the data disks, kept backup_retention_days (14) ----------
+resource "google_compute_resource_policy" "snapshots" {
+  name   = "${var.prefix}-db-hourly"
+  region = var.region
 
-  iam_instance_profile {
-    name = var.instance_profile
-  }
-
-  vpc_security_group_ids = [var.db_sg_id]
-
-  metadata_options {
-    http_endpoint               = "enabled"
-    http_tokens                 = "required"
-    http_put_response_hop_limit = 1
-  }
-
-  block_device_mappings {
-    device_name = "/dev/sda1"
-    ebs {
-      volume_size           = 12
-      volume_type           = "gp3"
-      encrypted             = true
-      delete_on_termination = true
-    }
-  }
-
-  block_device_mappings {
-    device_name = "/dev/sdf"
-    ebs {
-      volume_size           = var.disk_gb
-      volume_type           = "gp3"
-      encrypted             = true
-      delete_on_termination = true
-    }
-  }
-
-  user_data = base64encode(templatefile("${path.module}/templates/db.sh.tftpl", merge(local.common, {
-    role      = "replica"
-    server_id = 2
-  })))
-
-  tag_specifications {
-    resource_type = "instance"
-    tags          = { Name = "${var.prefix}-db-replica", Role = "db-replica" }
-  }
-
-  tag_specifications {
-    resource_type = "volume"
-    tags          = { Name = "${var.prefix}-db-replica-data" }
-  }
-}
-
-# ---------------- the two servers ----------------
-resource "aws_instance" "primary" {
-  subnet_id                   = var.db_subnet_ids[0]
-  private_ip                  = local.primary_ip
-  associate_public_ip_address = false
-
-  ebs_optimized = true
-
-  metadata_options {
-    http_endpoint               = "enabled"
-    http_tokens                 = "required"
-    http_put_response_hop_limit = 1
-  }
-
-  root_block_device {
-    encrypted   = true
-    volume_type = "gp3"
-    volume_size = 12
-  }
-
-  launch_template {
-    id      = aws_launch_template.primary.id
-    version = aws_launch_template.primary.latest_version
-  }
-
-  tags = { Name = "${var.prefix}-db-primary", Role = "db-primary" }
-}
-
-resource "aws_instance" "replica" {
-  subnet_id                   = var.db_subnet_ids[1]
-  private_ip                  = local.replica_ip
-  associate_public_ip_address = false
-
-  ebs_optimized = true
-
-  metadata_options {
-    http_endpoint               = "enabled"
-    http_tokens                 = "required"
-    http_put_response_hop_limit = 1
-  }
-
-  root_block_device {
-    encrypted   = true
-    volume_type = "gp3"
-    volume_size = 12
-  }
-
-  launch_template {
-    id      = aws_launch_template.replica.id
-    version = aws_launch_template.replica.latest_version
-  }
-
-  tags = { Name = "${var.prefix}-db-replica", Role = "db-replica" }
-
-  depends_on = [aws_instance.primary]
-}
-
-# the snapshot policy finds the disk by this tag (only the DATA disk, not the OS disk)
-resource "aws_ec2_tag" "data_disk_backup" {
-  resource_id = one([for b in aws_instance.primary.ebs_block_device : b.volume_id if b.device_name == "/dev/sdf"])
-  key         = "Backup"
-  value       = "${var.prefix}-db"
-}
-
-# ---------------- hourly snapshots of the primary data disk ----------------
-data "aws_iam_policy_document" "dlm_assume" {
-  statement {
-    actions = ["sts:AssumeRole"]
-    principals {
-      type        = "Service"
-      identifiers = ["dlm.amazonaws.com"]
-    }
-  }
-}
-
-resource "aws_iam_role" "dlm" {
-  name               = "${var.prefix}-dlm-role"
-  assume_role_policy = data.aws_iam_policy_document.dlm_assume.json
-}
-
-resource "aws_iam_role_policy_attachment" "dlm" {
-  role       = aws_iam_role.dlm.name
-  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSDataLifecycleManagerServiceRole"
-}
-
-resource "aws_dlm_lifecycle_policy" "db_snapshots" {
-  description        = "${var.prefix} hourly snapshots of the DB data disk"
-  execution_role_arn = aws_iam_role.dlm.arn
-  state              = "ENABLED"
-
-  policy_details {
-    resource_types = ["VOLUME"]
-
-    target_tags = {
-      Backup = "${var.prefix}-db"
-    }
-
+  snapshot_schedule_policy {
     schedule {
-      name = "every-${max(1, floor(var.rpo_minutes / 60))}h"
-
-      create_rule {
-        interval      = max(1, floor(var.rpo_minutes / 60))
-        interval_unit = "HOURS"
-        times         = ["00:15"]
+      hourly_schedule {
+        hours_in_cycle = local.snapshot_hours
+        start_time     = "00:00"
       }
+    }
 
-      # keep the variant retention: 14 days of hourly snapshots = 336
-      retain_rule {
-        count = var.backup_retention_days * 24 / max(1, floor(var.rpo_minutes / 60))
+    retention_policy {
+      max_retention_days    = var.backup_retention_days
+      on_source_disk_delete = "KEEP_AUTO_SNAPSHOTS"
+    }
+
+    snapshot_properties {
+      storage_locations = [var.region]
+      labels = {
+        backup = "${var.prefix}-db"
       }
-
-      copy_tags = true
     }
   }
+}
+
+resource "google_compute_disk_resource_policy_attachment" "snapshots" {
+  for_each = local.servers
+  name     = google_compute_resource_policy.snapshots.name
+  disk     = google_compute_disk.data[each.key].name
+  zone     = each.value.zone
 }

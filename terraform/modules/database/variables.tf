@@ -2,40 +2,35 @@ variable "prefix" {
   type = string
 }
 
+variable "project_id" {
+  type = string
+}
+
 variable "region" {
   type = string
 }
 
-variable "vpc_cidr" {
-  type = string
-}
-
-variable "azs" {
+variable "zones" {
   type = list(string)
 }
 
-variable "db_subnet_ids" {
-  type = list(string)
-}
-
-variable "db_subnet_cidrs" {
-  type = list(string)
-}
-
-variable "app_subnet_cidrs" {
-  description = "app subnets: MySQL users app_rw and app_ro may connect only from here"
-  type        = list(string)
-}
-
-variable "db_sg_id" {
+variable "subnet_id" {
   type = string
 }
 
-variable "instance_profile" {
+variable "db_subnet_cidr" {
   type = string
 }
 
-variable "instance_type" {
+variable "app_subnet_cidr" {
+  type = string
+}
+
+variable "service_account_email" {
+  type = string
+}
+
+variable "machine_type" {
   type = string
 }
 

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Failover drill, step 2 and 3.
-# Step 1 (by hand): stop the primary:  aws ec2 stop-instances --instance-ids <db-primary-id>
+# Step 1 (by hand): stop the primary:  gcloud compute instances stop <db-primary-name> --zone <zone>
 # Step 2 (on the REPLICA, as root): promote it:     bash scripts/db-failover.sh promote
 # Step 3 (on the k3s server node):  point the app to the new primary:
 #                                    bash scripts/db-failover.sh repoint <replica-private-ip>

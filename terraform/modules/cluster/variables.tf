@@ -2,39 +2,43 @@ variable "prefix" {
   type = string
 }
 
+variable "project_id" {
+  type = string
+}
+
 variable "region" {
   type = string
 }
 
-variable "azs" {
+variable "zones" {
   type = list(string)
 }
 
-variable "app_subnet_ids" {
-  type = list(string)
-}
-
-variable "app_subnet_cidrs" {
-  type = list(string)
-}
-
-variable "node_sg_id" {
+variable "subnet_id" {
   type = string
 }
 
-variable "instance_profile" {
+variable "app_subnet_cidr" {
   type = string
 }
 
-variable "instance_type" {
+variable "service_account_email" {
   type = string
 }
 
-variable "ecr_registry" {
+variable "ci_service_account" {
   type = string
 }
 
-variable "ecr_repo_url" {
+variable "machine_type" {
+  type = string
+}
+
+variable "registry_host" {
+  type = string
+}
+
+variable "registry_path" {
   type = string
 }
 

@@ -1,172 +1,91 @@
-# ---------------- S3 bucket: attachments (attachments/) and DB backups (backups/) ----------------
-resource "aws_s3_bucket" "files" {
-  bucket        = "${var.prefix}-files"
-  force_destroy = true # so terraform destroy works even if the bucket has files
+# One Cloud Storage bucket: attachments/ (the app) and backups/ (MySQL dumps).
+resource "google_storage_bucket" "files" {
+  name                        = "${var.prefix}-files"
+  location                    = var.region
+  storage_class               = "STANDARD"
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  force_destroy               = true # so that terraform destroy works (teardown proof)
 
-  tags = { Name = "${var.prefix}-files" }
-}
-
-resource "aws_s3_bucket_public_access_block" "files" {
-  bucket                  = aws_s3_bucket.files.id
-  block_public_acls       = true
-  block_public_policy     = true
-  ignore_public_acls      = true
-  restrict_public_buckets = true
-}
-
-resource "aws_s3_bucket_ownership_controls" "files" {
-  bucket = aws_s3_bucket.files.id
-  rule {
-    object_ownership = "BucketOwnerEnforced"
-  }
-}
-
-resource "aws_s3_bucket_versioning" "files" {
-  bucket = aws_s3_bucket.files.id
-  versioning_configuration {
-    status = "Enabled"
-  }
-}
-
-resource "aws_s3_bucket_server_side_encryption_configuration" "files" {
-  bucket = aws_s3_bucket.files.id
-  rule {
-    apply_server_side_encryption_by_default {
-      sse_algorithm = "AES256"
-    }
-  }
-}
-
-resource "aws_s3_bucket_lifecycle_configuration" "files" {
-  bucket = aws_s3_bucket.files.id
-
-  # attachments: old versions go to a cheaper class, then expire
-  rule {
-    id     = "attachments"
-    status = "Enabled"
-
-    filter {
-      prefix = "attachments/"
-    }
-
-    transition {
-      days          = 30
-      storage_class = "STANDARD_IA"
-    }
-
-    noncurrent_version_transition {
-      noncurrent_days = 30
-      storage_class   = "STANDARD_IA"
-    }
-
-    noncurrent_version_expiration {
-      noncurrent_days = 90
-    }
-
-    abort_incomplete_multipart_upload {
-      days_after_initiation = 7
-    }
+  versioning {
+    enabled = true
   }
 
-  # logical DB backups: keep as many days as the variant says (14)
-  rule {
-    id     = "backups"
-    status = "Enabled"
-
-    filter {
-      prefix = "backups/"
+  # attachments: cheaper class after 30 days
+  lifecycle_rule {
+    action {
+      type          = "SetStorageClass"
+      storage_class = "NEARLINE"
     }
-
-    expiration {
-      days = var.backup_retention_days
-    }
-
-    noncurrent_version_expiration {
-      noncurrent_days = 1
-    }
-
-    abort_incomplete_multipart_upload {
-      days_after_initiation = 7
-    }
-  }
-
-  # clean old delete markers everywhere
-  rule {
-    id     = "cleanup-delete-markers"
-    status = "Enabled"
-
-    filter {}
-
-    expiration {
-      expired_object_delete_marker = true
-    }
-
-    abort_incomplete_multipart_upload {
-      days_after_initiation = 7
-    }
-  }
-
-  depends_on = [aws_s3_bucket_versioning.files]
-}
-
-# only HTTPS is allowed to talk to the bucket
-data "aws_iam_policy_document" "tls_only" {
-  statement {
-    sid     = "DenyInsecureTransport"
-    effect  = "Deny"
-    actions = ["s3:*"]
-    resources = [
-      aws_s3_bucket.files.arn,
-      "${aws_s3_bucket.files.arn}/*",
-    ]
-
-    principals {
-      type        = "*"
-      identifiers = ["*"]
-    }
-
     condition {
-      test     = "Bool"
-      variable = "aws:SecureTransport"
-      values   = ["false"]
+      age            = 30
+      matches_prefix = ["attachments/"]
+      with_state     = "LIVE"
+    }
+  }
+
+  # backups: expire after my backup_retention_days (variant: 14)
+  lifecycle_rule {
+    action {
+      type = "Delete"
+    }
+    condition {
+      age            = var.backup_retention_days
+      matches_prefix = ["backups/"]
+      with_state     = "LIVE"
+    }
+  }
+
+  # old versions of backups are removed right after they became non-current
+  lifecycle_rule {
+    action {
+      type = "Delete"
+    }
+    condition {
+      days_since_noncurrent_time = 1
+      matches_prefix             = ["backups/"]
+      with_state                 = "ARCHIVED"
+    }
+  }
+
+  # old versions of everything else: 90 days
+  lifecycle_rule {
+    action {
+      type = "Delete"
+    }
+    condition {
+      days_since_noncurrent_time = 90
+      with_state                 = "ARCHIVED"
     }
   }
 }
 
-resource "aws_s3_bucket_policy" "files" {
-  bucket     = aws_s3_bucket.files.id
-  policy     = data.aws_iam_policy_document.tls_only.json
-  depends_on = [aws_s3_bucket_public_access_block.files]
-}
+# Docker images. Tags are immutable (the CI tag is the git SHA), scanning is on (containerscanning API).
+resource "google_artifact_registry_repository" "app" {
+  location      = var.region
+  repository_id = "${var.prefix}-app"
+  format        = "DOCKER"
+  description   = "images of the app"
 
-# ---------------- ECR: container image of the app ----------------
-resource "aws_ecr_repository" "app" {
-  name                 = "${var.prefix}-app"
-  image_tag_mutability = "IMMUTABLE" # tags are git SHAs and cannot be overwritten
-  force_delete         = true
-
-  image_scanning_configuration {
-    scan_on_push = true
+  docker_config {
+    immutable_tags = true
   }
 
-  encryption_configuration {
-    encryption_type = "AES256"
+  cleanup_policy_dry_run = false
+
+  cleanup_policies {
+    id     = "keep-last-10"
+    action = "KEEP"
+    most_recent_versions {
+      keep_count = 10
+    }
   }
-}
 
-resource "aws_ecr_lifecycle_policy" "app" {
-  repository = aws_ecr_repository.app.name
-
-  policy = jsonencode({
-    rules = [{
-      rulePriority = 1
-      description  = "keep only the last 10 images"
-      selection = {
-        tagStatus   = "any"
-        countType   = "imageCountMoreThan"
-        countNumber = 10
-      }
-      action = { type = "expire" }
-    }]
-  })
+  cleanup_policies {
+    id     = "delete-old"
+    action = "DELETE"
+    condition {
+      older_than = "2592000s" # 30 days
+    }
+  }
 }

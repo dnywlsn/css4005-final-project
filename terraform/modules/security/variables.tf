@@ -2,15 +2,19 @@ variable "prefix" {
   type = string
 }
 
+variable "project_id" {
+  type = string
+}
+
 variable "region" {
   type = string
 }
 
-variable "bucket_arn" {
+variable "bucket_name" {
   type = string
 }
 
-variable "ecr_arn" {
+variable "repo_id" {
   type = string
 }
 

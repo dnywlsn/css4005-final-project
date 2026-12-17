@@ -1,11 +1,15 @@
-output "node_instance_profile" {
-  value = aws_iam_instance_profile.node.name
+output "node_sa_email" {
+  value = google_service_account.node.email
 }
 
-output "db_instance_profile" {
-  value = aws_iam_instance_profile.db.name
+output "db_sa_email" {
+  value = google_service_account.db.email
 }
 
-output "github_role_arn" {
-  value = aws_iam_role.github.arn
+output "ci_sa_email" {
+  value = google_service_account.ci.email
+}
+
+output "wif_provider" {
+  value = google_iam_workload_identity_pool_provider.github.name
 }

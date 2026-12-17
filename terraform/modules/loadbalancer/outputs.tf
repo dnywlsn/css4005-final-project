@@ -1,11 +1,11 @@
-output "alb_dns_name" {
-  value = aws_lb.app.dns_name
+output "lb_ip" {
+  value = google_compute_global_address.lb.address
 }
 
-output "alb_arn_suffix" {
-  value = aws_lb.app.arn_suffix
+output "url_map_name" {
+  value = google_compute_url_map.https.name
 }
 
-output "tg_arn_suffix" {
-  value = aws_lb_target_group.nodes.arn_suffix
+output "backend_service_name" {
+  value = google_compute_backend_service.app.name
 }

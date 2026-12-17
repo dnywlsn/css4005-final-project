@@ -1,6 +1,6 @@
 # Grafana with the ready dashboard from deploy/local/grafana (ConfigMaps are made by scripts/deploy.sh).
 # Not exposed to the internet: open it with  kubectl -n campus port-forward svc/grafana 3000:3000
-# (through an SSM Session Manager port forwarding session).
+# (through an IAP tunnel (gcloud compute start-iap-tunnel or ssh -L)).
 apiVersion: apps/v1
 kind: Deployment
 metadata:

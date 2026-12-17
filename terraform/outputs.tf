@@ -1,33 +1,44 @@
-output "alb_dns_name" {
-  value = module.loadbalancer.alb_dns_name
+output "lb_ip" {
+  description = "public IP of the load balancer (open https://<ip>)"
+  value       = module.loadbalancer.lb_ip
 }
 
-output "server_instance_id" {
-  description = "k3s server node (open with: aws ssm start-session --target <id>)"
-  value       = module.cluster.server_id
+output "server_name" {
+  description = "k3s server node. Shell: gcloud compute ssh <name> --zone <zone> --tunnel-through-iap"
+  value       = module.cluster.server_name
 }
 
-output "db_primary_instance_id" {
-  value = module.database.primary_id
+output "server_zone" {
+  value = module.cluster.server_zone
 }
 
-output "db_replica_instance_id" {
-  value = module.database.replica_id
+output "db_primary_name" {
+  value = module.database.primary_name
+}
+
+output "db_replica_name" {
+  value = module.database.replica_name
+}
+
+output "db_zones" {
+  value = module.database.zones
 }
 
 output "bucket_name" {
   value = module.storage.bucket_name
 }
 
-output "ecr_repository_url" {
-  value = module.storage.ecr_url
+output "registry_path" {
+  description = "Artifact Registry repository (docker push target)"
+  value       = module.storage.registry_path
 }
 
-output "github_actions_role_arn" {
-  description = "put this value into the GitHub repo variable AWS_ROLE_ARN"
-  value       = module.security.github_role_arn
+output "ci_service_account" {
+  description = "GitHub repo variable GCP_SERVICE_ACCOUNT"
+  value       = module.security.ci_sa_email
 }
 
-output "sns_topic_arn" {
-  value = module.monitoring.sns_topic_arn
+output "workload_identity_provider" {
+  description = "GitHub repo variable GCP_WIF_PROVIDER"
+  value       = module.security.wif_provider
 }

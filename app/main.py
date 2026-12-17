@@ -212,13 +212,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/items/{item_id}/attachment-url")
     def attachment_url(item_id: int, expires: int = 60):
-        # gives a short-lived presigned link (only works with STORAGE_BACKEND=s3)
+        # gives a short-lived presigned link (works with STORAGE_BACKEND=s3 or gcs)
         with db.session() as s:
             item = get_or_404(s, item_id)
             if not item.attachment_key:
                 raise HTTPException(404, "no attachment")
             if not hasattr(storage, "presigned_url"):
-                raise HTTPException(501, "presigned urls need STORAGE_BACKEND=s3")
+                raise HTTPException(501, "presigned urls need STORAGE_BACKEND=s3 or gcs")
             expires = max(10, min(expires, 300))
             return {"url": storage.presigned_url(item.attachment_key, expires), "expires_in": expires}
 

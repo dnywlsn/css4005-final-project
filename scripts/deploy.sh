@@ -1,6 +1,6 @@
 #!/bin/bash
 # Deploys the app to the k3s cluster.
-# It runs ON the k3s server node. CI starts it with SSM Run Command (the k3s API is never open).
+# It runs ON the k3s server node. CI starts it over an IAP tunnel (the k3s API is never open).
 # usage: bash scripts/deploy.sh <image-tag>        (the tag is the git SHA)
 set -euo pipefail
 export PATH=$PATH:/snap/bin:/usr/local/bin
@@ -9,7 +9,7 @@ export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 # normal settings written at boot by Terraform (no secrets in this file)
 . /etc/campus-deploy.env
 TAG=${1:?usage: deploy.sh <image-tag>}
-IMAGE=$ECR_REPO:$TAG
+IMAGE=$REGISTRY_PATH/app:$TAG
 cd "$(dirname "$0")/.."
 
 export APP_NAME APP_OWNER TAG IMAGE BUCKET REGION DB_HOST PASSWORD_MIN_LENGTH PASSWORD_REQUIRE_SYMBOL HPA_CPU_TARGET
@@ -19,12 +19,12 @@ VARS='$APP_NAME $APP_OWNER $TAG $IMAGE $BUCKET $REGION $DB_HOST $PASSWORD_MIN_LE
 echo "== deploy $IMAGE =="
 kubectl apply -f k8s/namespace.yaml
 
-# 1. login secret for ECR (renewed every 6 hours by cron)
-/usr/local/bin/refresh-ecr-secret.sh
+# 1. login secret for Artifact Registry (renewed every 30 minutes by cron)
+/usr/local/bin/refresh-registry-secret.sh
 
-# 2. app secrets: read from SSM Parameter Store with the instance role, never from git
-DB_PW=$(aws ssm get-parameter --region "$REGION" --name "/$PREFIX/db/app_rw_password" --with-decryption --query Parameter.Value --output text)
-SECRET_KEY=$(aws ssm get-parameter --region "$REGION" --name "/$PREFIX/app/secret_key" --with-decryption --query Parameter.Value --output text)
+# 2. app secrets: read from Secret Manager with the VM service account, never from git
+DB_PW=$(gcloud secrets versions access latest --secret="$PREFIX-db-app-rw-password" --project="$PROJECT")
+SECRET_KEY=$(gcloud secrets versions access latest --secret="$PREFIX-app-secret-key" --project="$PROJECT")
 kubectl -n campus create secret generic app-secrets \
   --from-literal=db_password="$DB_PW" --from-literal=secret_key="$SECRET_KEY" \
   --dry-run=client -o yaml | kubectl apply -f -

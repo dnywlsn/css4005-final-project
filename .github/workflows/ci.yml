@@ -1,6 +1,6 @@
-# CI/CD: lint -> test -> secret scan -> IaC checks -> build image -> image scan -> push (ECR) -> deploy (k3s) -> rollback if not ready
+# CI/CD: lint -> test -> secret scan -> IaC checks -> build image -> image scan -> push (Artifact Registry) -> deploy (k3s) -> rollback if not ready
 # The push and deploy jobs run only on main, and only after Terraform has created the platform
-# (they need the repository variables AWS_ROLE_ARN and SERVER_INSTANCE_ID, see README).
+# (they need the repository variables from the Terraform outputs, see README).
 name: ci
 
 on:
@@ -10,10 +10,6 @@ on:
 
 permissions:
   contents: read
-
-env:
-  AWS_REGION: eu-central-1
-  PREFIX: ci-aizhan-sagatova-4011
 
 jobs:
   test:
@@ -92,38 +88,34 @@ jobs:
           exit-code: "1"
 
   push-deploy:
-    # only on main and only when the AWS platform exists
-    if: github.ref == 'refs/heads/main' && vars.AWS_ROLE_ARN != ''
+    # only on main and only when the GCP platform exists (repository variables are set)
+    if: github.ref == 'refs/heads/main' && vars.GCP_WIF_PROVIDER != ''
     runs-on: ubuntu-latest
     needs: [build-scan, terraform, manifests]
     permissions:
-      id-token: write # OIDC: GitHub gets a short-lived token, no AWS keys are stored in GitHub
+      id-token: write # OIDC: GitHub gives a short-lived token, no Google keys are stored in GitHub
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: google-github-actions/auth@v2
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-      - uses: aws-actions/amazon-ecr-login@v2
-        id: ecr
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
       - name: push image (immutable tag = git SHA)
         run: |
-          IMAGE=${{ steps.ecr.outputs.registry }}/${PREFIX}-app:${{ github.sha }}
-          if aws ecr describe-images --repository-name ${PREFIX}-app --image-ids imageTag=${{ github.sha }} >/dev/null 2>&1; then
+          gcloud auth configure-docker $(echo "${{ vars.REGISTRY_PATH }}" | cut -d/ -f1) --quiet
+          IMAGE=${{ vars.REGISTRY_PATH }}/app:${{ github.sha }}
+          if gcloud artifacts docker images describe $IMAGE >/dev/null 2>&1; then
             echo "tag already exists, not pushing again"
           else
             docker build -t $IMAGE .
             docker push $IMAGE
           fi
-      - name: deploy to k3s (SSM Run Command on the server node)
+      - name: deploy to k3s (IAP tunnel + OS Login, only to the server node)
+        # the job fails if deploy.sh fails (readiness did not pass; deploy.sh rolls back by itself)
         run: |
-          SERVER=${{ vars.SERVER_INSTANCE_ID }}
-          CMD_ID=$(aws ssm send-command --instance-ids $SERVER --document-name AWS-RunShellScript \
-            --parameters "commands=[\"set -e\",\"[ -d /opt/app-repo ] || git clone https://github.com/${{ github.repository }}.git /opt/app-repo\",\"cd /opt/app-repo\",\"git fetch origin\",\"git checkout -f ${{ github.sha }}\",\"bash scripts/deploy.sh ${{ github.sha }}\"]" \
-            --query Command.CommandId --output text)
-          # the job fails if deploy.sh fails (readiness did not pass; deploy.sh rolls back by itself)
-          aws ssm wait command-executed --command-id $CMD_ID --instance-id $SERVER || STATUS=failed
-          aws ssm get-command-invocation --command-id $CMD_ID --instance-id $SERVER --query StandardOutputContent --output text
-          aws ssm get-command-invocation --command-id $CMD_ID --instance-id $SERVER --query StandardErrorContent --output text
-          test "$(aws ssm get-command-invocation --command-id $CMD_ID --instance-id $SERVER --query Status --output text)" = "Success"
+          gcloud compute ssh ${{ vars.SERVER_NAME }} \
+            --project ${{ vars.GCP_PROJECT }} --zone ${{ vars.SERVER_ZONE }} \
+            --tunnel-through-iap --quiet --strict-host-key-checking=no \
+            --command "set -e; [ -d /opt/app-repo ] || sudo git clone https://github.com/${{ github.repository }}.git /opt/app-repo; cd /opt/app-repo; sudo git fetch origin; sudo git checkout -f ${{ github.sha }}; sudo bash scripts/deploy.sh ${{ github.sha }}"
