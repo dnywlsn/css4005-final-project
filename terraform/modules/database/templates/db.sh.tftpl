@@ -54,7 +54,7 @@ mount -a
 # ---------- 3. mysql ----------
 apt-get install -y mysql-server
 
-cat > /etc/mysql/mysql.conf.d/99-campus.cnf <<CNF
+cat > /etc/mysql/mysql.conf.d/zz-campus.cnf <<CNF
 [mysqld]
 server-id = ${server_id}
 bind-address = 0.0.0.0
@@ -69,7 +69,7 @@ require_secure_transport = OFF
 CNF
 
 if [ "$ROLE" = "replica" ]; then
-  echo "relay_log = relay-bin" >> /etc/mysql/mysql.conf.d/99-campus.cnf
+  echo "relay_log = relay-bin" >> /etc/mysql/mysql.conf.d/zz-campus.cnf
 fi
 systemctl restart mysql
 
