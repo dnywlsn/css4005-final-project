@@ -43,6 +43,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 10001
         runAsGroup: 10001
+        fsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -56,7 +57,7 @@ spec:
             - configMapRef:
                 name: campus-app-config
           env:
-            # secrets are read from files (mode 0400), not from environment variables
+            # secrets are read from files (mode 0440, group of the app), not from environment variables
             - name: DB_PASSWORD_FILE
               value: /secrets/db_password
             - name: SECRET_KEY_FILE
@@ -107,6 +108,6 @@ spec:
         - name: secrets
           secret:
             secretName: app-secrets
-            defaultMode: 0400
+            defaultMode: 0440
         - name: tmp
           emptyDir: {}
