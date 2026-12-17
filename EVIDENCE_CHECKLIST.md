@@ -1,6 +1,6 @@
 # Evidence checklist (what to capture for REPORT.md)
 
-Do this only when AWS works (credits or Learner Lab). Always use eu-central-1. Resource names must show the prefix `ci-aizhan-sagatova-4011`.
+Do this only when AWS works (credits or Learner Lab). Always use us-east-1. Resource names must show the prefix `ci-aizhan-sagatova-4011`.
 
 ## 0. Before the first apply
 1. Account: set a spend limit, create the AWS Budget (Terraform also creates one), confirm credits are NOT $0.
@@ -20,7 +20,7 @@ Do this only when AWS works (credits or Learner Lab). Always use eu-central-1. R
 | 8 | replication | on primary/replica: `sudo mysql -e "SHOW REPLICA STATUS\G"` | 7 |
 | 9 | roles and denied actions | commands in `db/denied-actions.md` | 7 |
 | 10 | backups, snapshots, lifecycle | `aws s3 ls s3://<bucket>/backups/`, console snapshots, `aws s3api get-bucket-lifecycle-configuration --bucket <bucket>` | 6, 7 |
-| 11 | restore test | `bash scripts/db-restore-test.sh <bucket> eu-central-1` on the primary (note seconds) | 7 |
+| 11 | restore test | `bash scripts/db-restore-test.sh <bucket> us-east-1` on the primary (note seconds) | 7 |
 | 12 | failover drill | `scripts/db-failover.sh` (steps inside the file), note time | 7 |
 | 13 | rolling update and rollback | change something, push, then `bash scripts/rollback.sh` | 4, 9 |
 | 14 | node drain drill | `bash scripts/drill-node.sh <agent-b node name>` with a curl loop | 4, 13 |
