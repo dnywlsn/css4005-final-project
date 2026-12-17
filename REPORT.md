@@ -746,29 +746,39 @@ so I delete it by hand (empty it first), and I empty the ECR repository if neede
 
 ## 14. Reflection
 
-**The hardest problem and how I solved it.** The hardest problem was that the platform built without errors, but the app did not work,
-and every layer hid the next problem. First the pods crashed with `Permission denied` on `/secrets/secret_key`: I had made the secret files
-readable only by root (mode 0400), but the app runs as a normal user (10001). I fixed it with `fsGroup` and mode 0440. Then the pods could not
-reach MySQL (`Connection refused`). I looked at the database server and saw that MySQL listened only on 127.0.0.1, although my config said
-`0.0.0.0`. The reason was that my start-up script uses `umask 077`, so the config file was created readable only by root, and `mysqld`
-ignored it. That also explained why GTID was off and both servers had `server_id 1`, so the replica could not start. I fixed the file
-permission in the template, recreated both DB servers with Terraform and the replica connected by itself. I learned that "Success" in SSM
-only means the command ran, and that I must read the real output.
+**The hardest problem and how I solved it.** The hardest problem was this: Terraform finished without errors, but the app did not work.
+Every time I fixed one thing, I found the next problem.
 
-A second problem was the AWS Academy Learner Lab: it blocks IAM roles, OIDC, Budgets and DLM, and one service policy even blocks reading an S3
-bucket setting. I had to change my design (section 1.1) and I tell clearly where I am weaker than the original design (one shared role).
+First, the pods crashed. The error was `Permission denied` for the file `/secrets/secret_key`. I made the secret files readable only
+for root. But the app runs as a normal user (10001), so it could not read them. I fixed it with `fsGroup` and file mode 0440.
 
-**What I would do differently / next.** A free ACM certificate with a real domain; 3 k3s servers for a highly available
-control plane; one NAT per zone; automatic MySQL failover with a tool such as Orchestrator or Group Replication; a WAF in
-front of the ALB; automatic rotation of the secrets.
+Then the pods could not connect to MySQL. The error was `Connection refused`. I checked the database server. MySQL listened only on
+127.0.0.1, but in my config I wrote `0.0.0.0`. The reason was `umask 077` in my start-up script. Because of it, the config file was
+readable only for root, so MySQL did not read it. This also explained two other problems: GTID was off, and both servers had
+`server_id 1`, so the replica could not start. I changed the file permission in the template and created both DB servers again with
+Terraform. After that the replica connected by itself.
+
+I learned one thing: "Success" in SSM only means that the command ran. I must read the real output.
+
+The second problem was the AWS Academy Learner Lab. It blocks IAM roles, OIDC, Budgets and DLM. One policy also blocks reading an S3
+bucket setting. So I had to change my design (see section 1.1). My design is weaker than the first plan in one place: all servers
+use one shared role. I wrote this honestly in the report.
+
+The third problem was CI. Some pipeline steps were red because the Trivy action version was old, and because gitleaks found an example
+password in my report. I updated the version and I added a small ignore list with a reason for each line.
+
+**What I would do differently / next.** I would use a real domain with a free ACM certificate. I would use 3 k3s servers for the control
+plane, and one NAT gateway in each zone. I would add automatic MySQL failover (for example Orchestrator), a WAF in front of the load
+balancer, and automatic rotation of the secrets.
 
 **Sources and tools used.**
-- Course materials: final-project assignment, rubric, report template, free tier guide (CSS4005).
-- AWS and Terraform documentation: AWS provider docs, EC2 launch templates, DLM, S3 lifecycle, ALB; k3s docs (install options, node labels);
-  MySQL 8 docs (GTID replication, `validate_password` component); Kubernetes docs (HPA v2, topology spread, CronJob time zones).
-- Tools: Terraform, k3s, Traefik, Prometheus, Grafana, gitleaks, Trivy, Checkov, kubeconform, AWS CloudShell, SSM Run Command (k6 was planned, I used `curl` loops for the load test).
-- AI assistant: I used Claude as a coding assistant to draft the Terraform modules, the start-up scripts, the manifests and the first
-  version of this report, and also to find the causes of the errors while I was running it (I pasted the outputs and it told me what they meant).
-  What I did myself: I got the Learner Lab access after the free trial and my own account failed, ran every command in CloudShell, pushed the
-  commits to my GitHub, took and read the outputs, took the decisions (AWS Learner Lab instead of a local cluster, what to drill), and I
-  prepared to explain the platform at the defence.
+- Course materials: final project assignment, rubric, report template, free tier guide (CSS4005).
+- Documentation: AWS provider for Terraform, EC2 launch templates, S3 lifecycle, ALB, k3s, MySQL 8 (GTID replication, password
+  validation), Kubernetes (HPA, topology spread, CronJob).
+- Tools: Terraform, k3s, Traefik, Prometheus, Grafana, gitleaks, Trivy, Checkov, kubeconform, AWS CloudShell, SSM Run Command.
+  I planned to use k6, but I used `curl` loops for the load test.
+- AI assistant: I used Claude to help me write the Terraform modules, the start-up scripts, the manifests and the first version of this
+  report. I also pasted error outputs to Claude, and it helped me understand them. What I did myself: I got the Learner Lab access after
+  the free trial did not work for me, I ran all commands in CloudShell, I pushed the commits to GitHub, I took the screenshots and read the
+  outputs, and I made the decisions (Learner Lab instead of a local cluster, which failure tests to run). I prepared to explain the platform
+  at the defence.
