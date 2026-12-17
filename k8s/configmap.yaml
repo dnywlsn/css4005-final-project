@@ -1,0 +1,21 @@
+# Normal (not secret) settings. The ${...} values are filled in by scripts/deploy.sh (envsubst).
+# DB_PASSWORD and SECRET_KEY are NOT here: they come from the Secret "app-secrets" as files.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: campus-app-config
+  namespace: campus
+data:
+  APP_NAME: "${APP_NAME}"
+  APP_OWNER: "${APP_OWNER}"
+  APP_VERSION: "${TAG}"
+  GIT_SHA: "${TAG}"
+  # ${DB_PASSWORD} stays as text on purpose: the app replaces it with the password from DB_PASSWORD_FILE
+  DB_URL: "mysql+pymysql://app_rw:${DB_PASSWORD}@${DB_HOST}:3306/campus"
+  STORAGE_BACKEND: "s3"
+  BUCKET: "${BUCKET}"
+  AWS_DEFAULT_REGION: "${REGION}"
+  LOG_LEVEL: "INFO"
+  LOG_FORMAT: "json"
+  PASSWORD_MIN_LENGTH: "${PASSWORD_MIN_LENGTH}"
+  PASSWORD_REQUIRE_SYMBOL: "${PASSWORD_REQUIRE_SYMBOL}"

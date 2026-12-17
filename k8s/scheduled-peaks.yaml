@@ -1,0 +1,90 @@
+# traffic_pattern = scheduled-peaks
+# The traffic of a hackathon platform is high on weekday mornings (09:00-12:00, Almaty time).
+# Scheduled actions: raise the minimum number of pods BEFORE the peak, lower it after the peak.
+# Between the two, the HPA (target tracking on CPU, 60%) still reacts to real load.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hpa-scheduler
+  namespace: campus
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hpa-scheduler
+  namespace: campus
+rules:
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    resourceNames: ["campus-app"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hpa-scheduler
+  namespace: campus
+subjects:
+  - kind: ServiceAccount
+    name: hpa-scheduler
+    namespace: campus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hpa-scheduler
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: peak-start
+  namespace: campus
+spec:
+  schedule: "45 8 * * 1-5" # 08:45, 15 minutes before the peak
+  timeZone: "Asia/Almaty"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          serviceAccountName: hpa-scheduler
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+          containers:
+            - name: kubectl
+              image: alpine/k8s:1.31.3
+              command: ["kubectl", "-n", "campus", "patch", "hpa", "campus-app", "--type", "merge", "-p", '{"spec":{"minReplicas":4}}']
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: peak-end
+  namespace: campus
+spec:
+  schedule: "15 12 * * 1-5" # 12:15, after the peak
+  timeZone: "Asia/Almaty"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          serviceAccountName: hpa-scheduler
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+          containers:
+            - name: kubectl
+              image: alpine/k8s:1.31.3
+              command: ["kubectl", "-n", "campus", "patch", "hpa", "campus-app", "--type", "merge", "-p", '{"spec":{"minReplicas":2}}']
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]

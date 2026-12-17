@@ -1,0 +1,18 @@
+# Traefik (comes with k3s) listens on port 80 of every node. The ALB sends traffic there.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: campus-app
+  namespace: campus
+spec:
+  ingressClassName: traefik
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: campus-app
+                port:
+                  name: http

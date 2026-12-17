@@ -1,0 +1,129 @@
+# CI/CD: lint -> test -> secret scan -> IaC checks -> build image -> image scan -> push (ECR) -> deploy (k3s) -> rollback if not ready
+# The push and deploy jobs run only on main, and only after Terraform has created the platform
+# (they need the repository variables AWS_ROLE_ARN and SERVER_INSTANCE_ID, see README).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: eu-central-1
+  PREFIX: ci-aizhan-sagatova-4011
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check . && ruff format --check .
+      # includes the password policy tests (min length 16, symbol not required)
+      - run: pytest -q
+
+  secrets-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the whole git history
+      - uses: gitleaks/gitleaks-action@v2 # the build fails when a secret is found
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - name: fmt
+        run: terraform -chdir=terraform fmt -check -recursive
+      - name: validate
+        run: |
+          terraform -chdir=terraform init -backend=false
+          terraform -chdir=terraform validate
+      - name: Checkov (IaC scan)
+        run: |
+          pip install checkov
+          checkov --config-file .checkov.yaml
+      - name: Trivy config (IaC scan, second tool)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: terraform
+          severity: CRITICAL
+          exit-code: "1"
+
+  manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: check the Kubernetes manifests
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz
+          export APP_NAME=x APP_OWNER=x TAG=x IMAGE=x/x:x BUCKET=x REGION=x DB_HOST=1.1.1.1 PASSWORD_MIN_LENGTH=16 PASSWORD_REQUIRE_SYMBOL=false HPA_CPU_TARGET=60
+          VARS='$APP_NAME $APP_OWNER $TAG $IMAGE $BUCKET $REGION $DB_HOST $PASSWORD_MIN_LENGTH $PASSWORD_REQUIRE_SYMBOL $HPA_CPU_TARGET'
+          mkdir out
+          for f in k8s/*.yaml k8s/monitoring/*.yaml; do envsubst "$VARS" < "$f" > "out/$(basename "$f")"; done
+          ./kubeconform -strict -summary out/*.yaml
+
+  build-scan:
+    runs-on: ubuntu-latest
+    needs: [test, secrets-scan]
+    steps:
+      - uses: actions/checkout@v4
+      - name: build image (the tag is the git SHA)
+        run: docker build -t campus-app:${{ github.sha }} .
+      - name: Trivy image scan (fails on CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: campus-app:${{ github.sha }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+  push-deploy:
+    # only on main and only when the AWS platform exists
+    if: github.ref == 'refs/heads/main' && vars.AWS_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    needs: [build-scan, terraform, manifests]
+    permissions:
+      id-token: write # OIDC: GitHub gets a short-lived token, no AWS keys are stored in GitHub
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - name: push image (immutable tag = git SHA)
+        run: |
+          IMAGE=${{ steps.ecr.outputs.registry }}/${PREFIX}-app:${{ github.sha }}
+          if aws ecr describe-images --repository-name ${PREFIX}-app --image-ids imageTag=${{ github.sha }} >/dev/null 2>&1; then
+            echo "tag already exists, not pushing again"
+          else
+            docker build -t $IMAGE .
+            docker push $IMAGE
+          fi
+      - name: deploy to k3s (SSM Run Command on the server node)
+        run: |
+          SERVER=${{ vars.SERVER_INSTANCE_ID }}
+          CMD_ID=$(aws ssm send-command --instance-ids $SERVER --document-name AWS-RunShellScript \
+            --parameters "commands=[\"set -e\",\"[ -d /opt/app-repo ] || git clone https://github.com/${{ github.repository }}.git /opt/app-repo\",\"cd /opt/app-repo\",\"git fetch origin\",\"git checkout -f ${{ github.sha }}\",\"bash scripts/deploy.sh ${{ github.sha }}\"]" \
+            --query Command.CommandId --output text)
+          # the job fails if deploy.sh fails (readiness did not pass; deploy.sh rolls back by itself)
+          aws ssm wait command-executed --command-id $CMD_ID --instance-id $SERVER || STATUS=failed
+          aws ssm get-command-invocation --command-id $CMD_ID --instance-id $SERVER --query StandardOutputContent --output text
+          aws ssm get-command-invocation --command-id $CMD_ID --instance-id $SERVER --query StandardErrorContent --output text
+          test "$(aws ssm get-command-invocation --command-id $CMD_ID --instance-id $SERVER --query Status --output text)" = "Success"

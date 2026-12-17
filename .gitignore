@@ -1,0 +1,25 @@
+.env
+*.env
+!.env.example
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+data/
+.DS_Store
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+# keys
+*.pem
+*.key
+
+# my variant file has no secrets, so it IS committed (the *.tfvars rule above would hide it)
+!terraform/terraform.tfvars
+# local workspace files
+*.zip
